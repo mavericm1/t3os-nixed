@@ -10,6 +10,7 @@ nix run .#test-fleet
 nix run .#test-iso
 nix run .#test-iso -- --tailscale
 nix run .#test-iso -- --personalized --tailscale
+nix run .#test-iso -- --stream
 ```
 
 * [Module checks](../tests/modules.nix) cover disabled and enabled imports,
@@ -42,6 +43,12 @@ nix run .#test-iso -- --personalized --tailscale
   the next boot. It checks all three encrypted volumes, the generated LUKS
   UUIDs, role-specific credential files and a local `gh` invocation. No
   GitHub token or live tailnet is required.
+* `--stream` [pairs Moonlight with Sunshine](../tests/streaming.py) in the
+  disposable guest. It uses a second virtual display and a separate
+  PulseAudio receiver. It checks the launcher list, 720p video and a
+  731 Hz test signal recorded on the receiving side. This catches silent
+  audio even when packets are flowing. The test uses no physical display,
+  speakers, existing Sunshine account or network outside the VM.
 
 ## Publish a generic ISO
 
@@ -52,8 +59,8 @@ the release as a prerelease. The manual run creates the tag only at
 publication. A regular push to `main` leaves releases unchanged.
 
 The build job has read-only repository access. It checks the flake and
-fleet, builds the generic ISO, runs the offline installation when KVM
-is available, then [packages and verifies](../.github/package-iso.sh) the
+fleet, builds the generic ISO, runs the offline installation and streaming
+test when KVM is available, then [packages and verifies](../.github/package-iso.sh) the
 numbered parts. A separate publication job checks the artifact and hashes
 again before publishing with the workflow token. It has no private image
 inputs. Never add a personal profile, SSH private key or fleet token to

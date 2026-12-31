@@ -267,7 +267,7 @@ def unlock_console(console, passphrase):
     console.send("c")
 
 
-def verify(firmware, fingerprint, username, password, tailscale, passphrase):
+def verify(firmware, fingerprint, username, password, tailscale, passphrase, stream):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = str(listener.getsockname()[1])
@@ -443,6 +443,15 @@ def verify(firmware, fingerprint, username, password, tailscale, passphrase):
             "agent",
             "test -S /run/t3os-sunshine/pulse/native && t3os desktop xdpyinfo >/dev/null",
         )
+        if stream:
+            # Run both ends in the disposable guest. No host screen, speakers,
+            # external network or existing Sunshine login is involved.
+            ssh(
+                "agent",
+                "T3OS_USB_GUEST=1 nix shell --offline nixpkgs#pulseaudio --command "
+                "xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' python3 -",
+                input=Path(__file__).with_name("streaming.py").read_text(),
+            )
         ssh(
             username,
             "sudo -S -k -p '' systemctl stop t3os-sunshine",
@@ -476,6 +485,11 @@ def main():
         action="store_true",
         help="create a private ISO and use the full-screen LUKS2 and GitHub setup",
     )
+    parser.add_argument(
+        "--stream",
+        action="store_true",
+        help="pair Moonlight in the guest and verify video and an audible test signal",
+    )
     args = parser.parse_args()
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
         raise SystemExit("This x86_64-linux test needs access to /dev/kvm.")
@@ -507,7 +521,15 @@ def main():
         fingerprint = install(
             iso, firmware, username, password, args.tailscale, unlock, passphrase
         )
-        verify(firmware, fingerprint, username, password, args.tailscale, passphrase)
+        verify(
+            firmware,
+            fingerprint,
+            username,
+            password,
+            args.tailscale,
+            passphrase,
+            args.stream,
+        )
 
 
 if __name__ == "__main__":

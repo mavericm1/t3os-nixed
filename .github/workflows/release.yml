@@ -45,7 +45,11 @@ jobs:
           persist-credentials: false
       - name: Make room for the Nix store and a disposable guest
         run: |
-          # Only remove unused SDKs on the GitHub-hosted runner.
+          df -h /
+          if (( $(df -BG --output=avail / | tail -1 | tr -d ' G') >= 40 )); then
+            exit 0
+          fi
+          # Only remove unused SDKs on a space-constrained hosted runner.
           [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
             /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
@@ -68,7 +72,7 @@ jobs:
       - name: Exercise an offline USB install
         run: |
           if [[ -r /dev/kvm && -w /dev/kvm ]]; then
-            nix run --no-update-lock-file .#test-iso
+            nix run --no-update-lock-file .#test-iso -- --stream
           else
             echo "::warning::The runner has no KVM. Run the USB acceptance tests locally."
           fi

@@ -40,6 +40,8 @@ let
       env = { };
     }
   );
+  # Leave audio_sink unset. When Moonlight mutes host playback, Sunshine
+  # moves clients to its own virtual sink and must capture its monitor.
   settings = pkgs.writeText "t3os-sunshine.conf" ''
     file_apps = ${catalog}
     capture = x11
@@ -52,7 +54,6 @@ let
     upnp = disabled
     lan_encryption_mode = 2
     wan_encryption_mode = 2
-    audio_sink = t3os
   '';
   panel = pkgs.writeText "t3os-panel" ''
     rounded = 0

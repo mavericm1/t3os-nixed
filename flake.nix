@@ -88,7 +88,7 @@
               pkgs.openssh
             ];
             text = ''
-              exec ${pkgs.python3.withPackages (p: [ p.pexpect ])}/bin/python3 ${./tests/usb.py} \
+              exec ${pkgs.python3.withPackages (p: [ p.pexpect ])}/bin/python3 ${./tests}/usb.py \
                 --firmware ${pkgs.OVMF.fd}/FV \
                 --iso ${self.packages.x86_64-linux.iso}/iso/t3os-nixed-x86_64-linux.iso "$@"
             '';

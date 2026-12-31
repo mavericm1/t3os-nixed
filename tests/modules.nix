@@ -34,7 +34,40 @@ let
       }
     ];
     hosts = {
-      atlas.t3os.adminUser = "mira";
+      atlas = {
+        t3os.adminUser = "mira";
+        t3os.graphics.xeDeviceIds = [ "46a6" ];
+        hardware.facter.report = {
+          virtualisation = "kvm";
+          hardware.graphics_card = [
+            {
+              vendor.hex = "1234";
+              device.hex = "1111";
+              driver_modules = [ "bochs" ];
+            }
+            {
+              vendor.hex = "8086";
+              device.hex = "46a6";
+              driver_modules = [ "i915" ];
+            }
+          ];
+        };
+      };
+      bare = {
+        t3os.adminUser = "mira";
+        t3os.streaming.hardwareEncoding = false;
+        hardware.facter.report = {
+          virtualisation = "none";
+          hardware.cpu = [ { vendor_name = "GenuineIntel"; } ];
+          hardware.graphics_card = [
+            {
+              vendor.hex = "8086";
+              device.hex = "46a6";
+              driver_modules = [ "i915" ];
+            }
+          ];
+        };
+      };
       nova = { lib, ... }: {
         nixpkgs.hostPlatform = lib.mkDefault "aarch64-linux";
         t3os.streaming.enable = false;
@@ -43,15 +76,19 @@ let
       };
     };
   };
+  atlas = fleet.atlas.config;
+  bare = fleet.bare.config;
+  sunshine = machine.systemd.services.t3os-sunshine.serviceConfig;
 in
 assert !off.t3os.enable && !(off.users.users ? worker);
 assert !(off.environment.etc ? "t3os/AGENTS.md");
 assert !(off.systemd.user.services ? t3os);
 assert on.users.users.worker.isNormalUser && on.networking.hostName == "existing";
 assert on.users.users.worker.uid == null;
+assert !on.hardware.graphics.enable && !on.services.qemuGuest.enable;
 assert !(on.users.users ? operator) && !on.services.openssh.enable;
 assert !(on.systemd.user.services ? t3os);
-assert !live.services.openssh.enable;
+assert !live.services.openssh.enable && live.services.qemuGuest.enable;
 assert machine.security.sudo.wheelNeedsPassword;
 assert machine.t3os.adminUser == null && !(machine.users.users ? operator);
 assert machine.users.users.agent.uid == 1001;
@@ -63,6 +100,27 @@ assert machine.services.openssh.settings.PermitRootLogin == "no";
 assert machine.systemd.user.services.t3os.unitConfig.ConditionUser == "agent";
 assert lib.hasInfix "--host 127.0.0.1" machine.systemd.user.services.t3os.serviceConfig.ExecStart;
 assert machine.programs.nix-ld.enable;
+assert machine.services.qemuGuest.enable && machine.hardware.graphics.enable;
+assert builtins.elem "agent" machine.users.groups.render.members;
+assert lib.all (p: builtins.elem p machine.hardware.graphics.extraPackages) [
+  pkgs.intel-media-driver
+  pkgs.vpl-gpu-rt
+];
+assert atlas.services.qemuGuest.enable && !bare.services.qemuGuest.enable;
+assert builtins.elem "mira" atlas.users.groups.render.members;
+assert builtins.elem "bochs" atlas.boot.initrd.kernelModules;
+assert builtins.elem "xe" atlas.boot.initrd.kernelModules;
+assert !(builtins.elem "i915" atlas.boot.initrd.kernelModules);
+assert builtins.elem "i915.force_probe=!46a6" atlas.boot.kernelParams;
+assert builtins.elem "xe.force_probe=46a6" atlas.boot.kernelParams;
+assert builtins.elem "i915" bare.boot.initrd.kernelModules;
+assert
+  !(lib.any (lib.hasInfix "force_probe") (bare.boot.kernelParams ++ machine.boot.kernelParams));
+assert !(fleet.nova.config.t3os.graphics.intelMedia);
+assert sunshine.DeviceAllow == [ "char-drm rw" ];
+assert builtins.elem "-/dev/dri/renderD129" sunshine.BindPaths;
+assert lib.all (lib.hasPrefix "-/dev/dri/renderD") sunshine.BindPaths;
+assert bare.systemd.services.t3os-sunshine.serviceConfig.BindPaths == [ ];
 assert machine.systemd.services.t3os-sunshine.serviceConfig.User == "agent";
 assert machine.systemd.services.t3os-sunshine.serviceConfig.PrivateDevices;
 assert machine.systemd.services.t3os-sunshine.serviceConfig.NoNewPrivileges;

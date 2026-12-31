@@ -12,12 +12,20 @@ in
     ./host.nix
     ./admin.nix
     ./github.nix
+    ./graphics.nix
     ./streaming.nix
   ];
 
   t3os.enable = true;
   t3os.extraPackages = tools.workstation;
   security.sudo.wheelNeedsPassword = true;
+
+  # The bootstrap and older hosts have no report. The NixOS module starts
+  # qemu-ga only when the hypervisor presents org.qemu.guest_agent.0.
+  services.qemuGuest.enable = lib.mkDefault (
+    !(config.hardware.facter.report ? virtualisation)
+    || config.hardware.facter.detected.virtualisation.qemu.enable
+  );
 
   services.openssh = {
     enable = true;

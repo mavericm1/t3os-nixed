@@ -14,6 +14,7 @@ TOGGLES = {
     "t3Code": "T3 Code server",
     "streaming": "Sunshine and Moonlight",
     "autoStart": "Start Sunshine on boot",
+    "hardwareEncoding": "Prefer hardware video encoding",
 }
 RESOLUTIONS = ["1280x720", "1600x900", "1920x1080", "2560x1440"]
 
@@ -35,6 +36,7 @@ def current(host):
             t3Code = c.t3os.server.enable;
             streaming = c.t3os.streaming.enable;
             inherit (c.t3os.streaming) autoStart resolution interfaces;
+            hardwareEncoding = c.t3os.streaming.hardwareEncoding or null;
         }""",
             env=proposals.nix_environment(),
         )
@@ -54,7 +56,9 @@ def edit(ui, host, config, saved):
     while True:
         values = config | changes
         items = [
-            (k, f"{v}   [{'on' if values[k] else 'off'}]") for k, v in TOGGLES.items()
+            (k, f"{v}   [{'on' if values[k] else 'off'}]")
+            for k, v in TOGGLES.items()
+            if values.get(k) is not None
         ]
         items.extend(
             [

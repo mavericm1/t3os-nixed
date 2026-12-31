@@ -84,6 +84,7 @@ flake.lock                        selected OS and transitive input revisions
 common.nix                        shared operator policy
 hosts/atlas/default.nix           host policy and imports
 hosts/atlas/hardware-configuration.nix
+hosts/atlas/facter.json           filtered hardware data on newer installs
 hosts/atlas/machine.nix           boot and storage policy
 hosts/atlas/admin.pub             public SSH access
 hosts/atlas/age.pub               public host recipient
@@ -183,8 +184,12 @@ Each invocation uses a fresh clone under `~/Code/fleet-changes`. The first
 is a preview. The second re-reads the machine and opens the enrollment PR
 with [GitHub CLI](https://cli.github.com/manual/gh_pr_create). It refuses an
 existing host name. It stages only `default.nix`, `machine.nix`,
-`hardware-configuration.nix`, `admin.pub` and `age.pub`. It never copies
+`hardware-configuration.nix`, `admin.pub`, `age.pub` and the filtered
+`facter.json` when referenced by the record. It never copies
 the private age identity, SSH host keys, Tailscale state or a full `/etc`.
+If a host imports local modules, use
+[`enroll --prepare`](hardware.md#enroll-a-customized-machine) to review
+and adjust the staged copy before the first evaluation.
 
 Read the actual PR. Match the SSH public key, age fingerprint, disk UUIDs,
 hostname, `t3os.adminUser`, disk encryption and Tailscale choice to the
@@ -198,7 +203,7 @@ offline recovery snapshot.
 Use **Fleet → Configure** with your administrator GitHub CLI login. Pick
 the machine in the trusted fleet. The menu reads the evaluated configuration
 and lets you change Tailscale, T3 Code, [streaming](streaming.md), startup,
-display size and trusted Moonlight interfaces. **Review** evaluates the
+hardware encoding, display size and trusted Moonlight interfaces. **Review** evaluates the
 fleet and shows the diff. Confirm separately to publish the PR.
 
 Only modified values are written to `hosts/<name>/preferences.json`.

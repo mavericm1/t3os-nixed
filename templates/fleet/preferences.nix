@@ -10,6 +10,7 @@ let
     "t3Code"
     "streaming"
     "autoStart"
+    "hardwareEncoding"
     "resolution"
     "interfaces"
   ];
@@ -26,6 +27,7 @@ in
   t3os.streaming = {
     enable = lib.mkIf (prefs ? streaming) prefs.streaming;
     autoStart = lib.mkIf (prefs ? autoStart) prefs.autoStart;
+    hardwareEncoding = lib.mkIf (prefs ? hardwareEncoding) prefs.hardwareEncoding;
     resolution = lib.mkIf (prefs ? resolution) prefs.resolution;
     interfaces = lib.mkIf (prefs ? interfaces) prefs.interfaces;
   };

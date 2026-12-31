@@ -13,6 +13,7 @@ import customize
 import download_iso
 import fleet_preferences
 import github_access
+import hardware
 import install_profile as profile
 from ui import UI, Cancelled
 
@@ -96,6 +97,9 @@ def status(ui):
         if root.startswith("/dev/")
         else False
     )
+    guest = "no virtio channel"
+    if hardware.QEMU_PORT.exists():
+        guest = "running" if active("qemu-guest-agent") else "channel present, inactive"
     ui.notice(
         HOST,
         "\n".join(
@@ -107,6 +111,7 @@ def status(ui):
                 f"SSH server       {'active' if active('sshd') else 'inactive'}",
                 f"GitHub tokens    {'loaded' if active('t3os-github') else 'inactive'}",
                 f"Tailscale        {'running' if active('tailscaled') else 'off'}",
+                f"QEMU guest agent {guest}",
                 f"NixOS            {output('nixos-version')}",
             ]
         ),
@@ -181,6 +186,11 @@ def streaming(ui):
     action = ui.choose(
         "Sunshine and Moonlight",
         f"{'Running' if active else 'Stopped'}  /  {info['resolution']}  /  {endpoint}\n"
+        + (
+            "Encoding: automatic VA-API or software\n"
+            if info.get("hardwareEncoding")
+            else "Encoding: software\n"
+        )
         + "Apps: "
         + ", ".join(info["apps"]),
         [
@@ -225,6 +235,7 @@ def host(ui):
             ("Network", "Wi-Fi and Ethernet connections"),
             ("Tailscale", "Join or reauthenticate this device"),
             ("T3Code", "Update T3 Code and optionally restart"),
+            ("Graphics", "Inspect GPUs and test VA-API hardware encoding"),
         ],
     )
     if action == "Status":
@@ -241,6 +252,9 @@ def host(ui):
             )
             return
         run("sudo", "tailscale", "up")
+        review()
+    elif action == "Graphics":
+        run("t3os-hardware", "--check")
         review()
     else:
         update_t3(ui)
@@ -475,7 +489,7 @@ def main():
     }
     if setting("admin-user"):
         actions = {
-            "Host": ("Status, network, GitHub access and T3 Code", host),
+            "Host": ("Status, network, GitHub access, T3 Code and graphics", host),
             **(
                 {"Share": ("Sunshine desktop and Moonlight apps", streaming)}
                 if setting("streaming.json")

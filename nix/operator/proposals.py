@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from facts import public_report
 from github_repo import REPO
 
 RECORD_FILES = (
@@ -19,6 +20,7 @@ RECORD_FILES = (
     "admin.pub",
     "age.pub",
 )
+HARDWARE_REPORT = "facter.json"
 HOST = re.compile(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 AGENT = Path("/etc/t3os/agent")
 INSTALL_REPO = Path("/etc/t3os/enroll-repository")
@@ -210,7 +212,8 @@ def validate_history(parent, head, *, required_host=None, update_paths=None):
         for path in filter(None, changed.split("\0")):
             if required_host:
                 allowed = path in {
-                    f"hosts/{required_host}/{name}" for name in RECORD_FILES
+                    f"hosts/{required_host}/{name}"
+                    for name in (*RECORD_FILES, HARDWARE_REPORT)
                 }
             elif update_paths is not None:
                 allowed = path in update_paths or (
@@ -359,7 +362,8 @@ def enroll(args):
             "Expected a fleet repository with no existing entry for this hostname."
         )
     destination.mkdir()
-    for filename in RECORD_FILES:
+
+    def read_record(filename):
         source = Path("/etc/nixos/hosts", name, filename)
         if args.host:
             data = run(
@@ -369,7 +373,16 @@ def enroll(args):
             data = source.read_text()
         if not data.strip() or "PRIVATE KEY" in data or "AGE-SECRET-KEY-" in data:
             raise ValueError(f"Refusing invalid enrollment file {filename}")
-        (destination / filename).write_text(data)
+        return data
+
+    for filename in RECORD_FILES:
+        (destination / filename).write_text(read_record(filename))
+    # Read only the known filtered report. Never follow arbitrary Nix
+    # imports or open the host's full hardware inventory.
+    if "./facter.json" in (destination / "default.nix").read_text():
+        (destination / HARDWARE_REPORT).write_text(
+            public_report(read_record(HARDWARE_REPORT))
+        )
     run("ssh-keygen", "-lf", destination / "admin.pub")
     recipient = (destination / "age.pub").read_text().strip()
     if not re.fullmatch(r"age1[a-z0-9]+", recipient):
@@ -379,6 +392,17 @@ def enroll(args):
     print(f"Compare age.pub SHA-256 with the install console: {fingerprint}")
     run("git", "add", "--", destination)
     run("git", "--no-pager", "diff", "--cached", "--", destination)
+    if getattr(args, "prepare", False):
+        print(
+            f"Staged for operator review in {Path.cwd()}. No evaluation or publication yet."
+        )
+        print(
+            "Review local imports and hardware settings, then git add the intended files and run t3os-fleet check."
+        )
+        print(
+            "Commit, push this branch and open a PR with gh pr create. Running enroll again would start over."
+        )
+        return
     if not args.publish:
         if name not in check():
             raise ValueError("The fleet inventory did not pick up the new host.")

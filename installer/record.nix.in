@@ -2,6 +2,8 @@
 { config, lib, ... }:
 {
   imports = [ ./hardware-configuration.nix ./machine.nix ];
+  hardware.facter.reportPath = ./facter.json;
+  # @graphics-profile@
   services.tailscale.enable = lib.mkDefault @tailscale@;
   t3os.fleet.repository = lib.mkDefault @repository@;
   t3os.adminUser = @username@;

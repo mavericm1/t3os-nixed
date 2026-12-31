@@ -1,6 +1,7 @@
 """Boot live media, install to a disposable virtual disk and check the offline host."""
 
 import argparse
+import json
 import os
 import secrets
 import shutil
@@ -26,6 +27,14 @@ def boot(firmware, *devices, scsi=False):
             "virtio-scsi-pci,id=controller0",
             "-device",
             "scsi-hd,bus=controller0.0,drive=target,serial=drive-scsi0,bootindex=2",
+            "-device",
+            "virtio-gpu-pci",
+            "-device",
+            "virtio-serial-pci",
+            "-chardev",
+            "socket,path=qga.sock,server=on,wait=off,id=qga",
+            "-device",
+            "virtserialport,chardev=qga,name=org.qemu.guest_agent.0",
         ]
         if scsi
         else ["-device", "virtio-blk-pci,drive=target,serial=TEST64G,bootindex=2"]
@@ -216,6 +225,7 @@ def install(iso, firmware, username, password, tailscale, unlock, passphrase, sc
         console.expect_exact("t3os-live login: nixos")
         if scsi:
             prepare_used_disk(console)
+            guest_agent_ping()
         shell()
         if scsi:
             console.expect_exact("drive-scsi0")
@@ -330,6 +340,18 @@ def unlock_console(console, passphrase):
     console.send("c")
 
 
+def guest_agent_ping():
+    with socket.socket(socket.AF_UNIX) as channel:
+        channel.settimeout(10)
+        channel.connect("qga.sock")
+        channel.sendall(b'{"execute":"guest-ping"}\n')
+        with channel.makefile("rb") as replies:
+            reply = json.loads(replies.readline(4096))
+        if reply != {"return": {}}:
+            raise RuntimeError(f"Unexpected QEMU guest agent reply: {reply}")
+        print("QEMU guest agent answered guest-ping on the virtio port", flush=True)
+
+
 def verify(
     firmware, fingerprint, username, password, tailscale, passphrase, stream, scsi
 ):
@@ -399,6 +421,8 @@ def verify(
             """
             test "$(hostname)" = atlas
             test "$(id -u)" = 1001
+            id -nG | grep -qw render
+            if id -nG | grep -qw video; then exit 1; fi
             test "$(stat -c %u /var/lib/t3)" = 1001
             test "$(readlink -f ~/.t3)" = /var/lib/t3
             test "$(findmnt -n -o FSTYPE /var/lib/t3)" = xfs
@@ -433,6 +457,16 @@ def verify(
             test "$(nix eval --offline --json /etc/nixos#nixosConfigurations.atlas.config --apply 'c: [ c.users.users.${c.t3os.adminUser}.uid c.users.users.${c.t3os.user}.uid ]')" = '[1000,1001]'
             test "$HOME" = "/home/$(id -un)" && test -w "$HOME"
             id -nG | grep -qw wheel
+            id -nG | grep -qw render
+            test -e /run/opengl-driver/lib/dri/iHD_drv_video.so
+            test -e /run/opengl-driver/lib/dri/i965_drv_video.so
+            command -v vainfo lspci
+            t3os-hardware --check | grep -F 'Sunshine fallback: software'
+            grep -q '"1234"' /etc/nixos/hosts/atlas/facter.json
+            grep -Eq '"virtualisation": "(kvm|qemu|bochs)"' /etc/nixos/hosts/atlas/facter.json
+            test -r /etc/modprobe.d/t3os-bootstrap.conf
+            test -r /etc/modules-load.d/t3os-bootstrap.conf
+            test ! -s /etc/modprobe.d/t3os-bootstrap.conf
             if getent passwd operator; then exit 1; fi
             if sudo -n true 2>/dev/null; then exit 1; fi
             test "$(sudo -S -k -p '' id -u)" = 0
@@ -445,6 +479,25 @@ def verify(
         """,
             input=password + "\n",
         )
+        if scsi:
+            ssh(
+                username,
+                """
+                grep -q '"1af4"' /etc/nixos/hosts/atlas/facter.json
+                systemctl is-active --quiet qemu-guest-agent
+                printf '1\\n1\\n\\n' | t3os-manage --console | grep -F 'QEMU guest agent running'
+            """,
+            )
+            guest_agent_ping()
+        else:
+            ssh(
+                username,
+                """
+                if systemctl is-active --quiet qemu-guest-agent; then exit 1; fi
+                printf '1\\n1\\n\\n' | t3os-manage --console | grep -F 'QEMU guest agent no virtio channel'
+            """,
+            )
+            print("No guest agent running without the virtio port", flush=True)
         if tailscale:
             ssh(username, "systemctl is-enabled tailscaled.service")
         else:
@@ -505,6 +558,13 @@ def verify(
             """
             systemctl is-active --quiet t3os-sunshine
             test -S /run/t3os-sunshine/pulse/native
+            root="/proc/$(systemctl show -p MainPID --value t3os-sunshine)/root"
+            test ! -e "$root/dev/dri/card0"
+            test ! -e "$root/dev/input"
+            test ! -e "$root/dev/uinput"
+            if test -c /dev/dri/renderD128; then
+                test -c "$root/dev/dri/renderD128"
+            fi
             curl --insecure -sS --max-time 5 -o /dev/null https://127.0.0.1:47990
             t3os desktop xdpyinfo | grep -F '1920x1080 pixels'
             QT_QPA_PLATFORM=offscreen moonlight --help | grep -q 'List the available apps'

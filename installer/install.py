@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import github_access
+import hardware
 import install_profile as profile
 from ui import UI, Cancelled
 
@@ -332,7 +333,7 @@ def create_admin(username, uid):
         "-g",
         "users",
         "-G",
-        "wheel",
+        "wheel,render",
         "-s",
         "/run/current-system/sw/bin/bash",
         username,
@@ -348,7 +349,7 @@ def create_admin(username, uid):
             raise ValueError(f"password for {username} has not been configured")
 
 
-def personalize(name, username, key, repository, tailscale, tokens):
+def personalize(name, username, key, repository, tailscale, tokens, report, xe_ids):
     source = SOURCE
     etc = ROOT / "etc"
     (etc / "hostname").write_text(name + "\n")
@@ -357,6 +358,8 @@ def personalize(name, username, key, repository, tailscale, tokens):
     (etc / "t3os/admin-user").write_text(username + "\n")
     for user in (username, "agent"):
         (keys / user).write_text(key)
+    (keys / "graphics.conf").write_text(hardware.modprobe_options(xe_ids))
+    (keys / "modules.conf").write_text("xe\n" if xe_ids else "")
     ssh = etc / "ssh"
     ssh.mkdir(exist_ok=True)
     ssh_key = ssh / "ssh_host_ed25519_key"
@@ -368,7 +371,11 @@ def personalize(name, username, key, repository, tailscale, tokens):
     shutil.copytree(source, config / "t3os-nixed")
     host = config / "hosts" / name
     host.mkdir()
+    (host / "facter.json").write_text(
+        json.dumps(report, sort_keys=True, indent=2) + "\n"
+    )
     record = (source / "installer/record.nix.in").read_text()
+    record = record.replace("# @graphics-profile@", hardware.nix_profile(xe_ids))
     record = record.replace("@tailscale@", json.dumps(tailscale))
     record = record.replace("@username@", json.dumps(username))
     (host / "default.nix").write_text(
@@ -473,7 +480,17 @@ def fleet_settings(defaults):
 
 
 def confirm_plan(
-    disk, layout, repart, name, username, repository, tokens, tailscale, encrypted
+    disk,
+    layout,
+    repart,
+    name,
+    username,
+    repository,
+    tokens,
+    tailscale,
+    encrypted,
+    cards=(),
+    xe_ids=(),
 ):
     path = disk["path"]
     preview = run(
@@ -501,6 +518,15 @@ def confirm_plan(
         f"Fleet: {repository or 'unset'}  |  Tailscale: {'enabled' if tailscale else 'off'}",
         "GitHub access for enrollment and agents: " + ("yes" if tokens else "no"),
     ]
+    if cards:
+        plan.append(
+            "Graphics: "
+            + ", ".join(
+                f"{card['vendor']}:{card['device']} {card['driver']}" for card in cards
+            )
+        )
+    if xe_ids:
+        plan.append("Intel Xe override: " + ", ".join(xe_ids))
     ui.notice("Review the installation", "\n".join(plan))
     phrase = f"ERASE {path}"
     prompt = (
@@ -555,6 +581,9 @@ def install(manifest):
         "on every boot before SSH works. A lost passphrase cannot be recovered.",
         default=defaults.get("encrypt", False),
     )
+    cards = hardware.adapters()
+    report = hardware.facter_report(cards)
+    xe_ids = hardware.choose_xe(ui, cards, report)
     layout = manifest["layout"]
     mode = "encrypted" if encrypted else "plain"
     target = manifest["systems"][mode + ("-tailnet" if tailscale else "")]
@@ -567,13 +596,25 @@ def install(manifest):
     ]
     password = read_passphrase() if encrypted else None
     confirm_plan(
-        disk, layout, repart, name, username, repository, tokens, tailscale, encrypted
+        disk,
+        layout,
+        repart,
+        name,
+        username,
+        repository,
+        tokens,
+        tailscale,
+        encrypted,
+        cards,
+        xe_ids,
     )
     partition(disk, layout, repart, password)
     with mounted_target(disk, layout, password):
         del password
         install_system(target)
-        fingerprints = personalize(name, username, key, repository, tailscale, tokens)
+        fingerprints = personalize(
+            name, username, key, repository, tailscale, tokens, report, xe_ids
+        )
         create_admin(username, manifest["adminUid"])
         if tailscale:
             join_tailnet(name)

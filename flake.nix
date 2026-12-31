@@ -78,6 +78,9 @@
             '';
           };
         }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          hardware = import ./nix/hardware-tool.nix { inherit pkgs; };
+        }
         // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
           iso = self.nixosConfigurations.live.config.system.build.isoImage;
           test-iso = pkgs.writeShellApplication {

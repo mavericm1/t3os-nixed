@@ -45,7 +45,6 @@ let
   settings = pkgs.writeText "t3os-sunshine.conf" ''
     file_apps = ${catalog}
     capture = x11
-    encoder = software
     sw_preset = ultrafast
     sw_tune = zerolatency
     controller = disabled
@@ -117,7 +116,15 @@ let
       openbox --sm-disable &
       tint2 -c ${panel} &
       ${terminal} -T 'T3OS Nixed' -geometry 104x30+64+64 &
-      exec ${lib.getExe pkgs.sunshine} ${settings}
+      encoder=(encoder=software)
+      ${lib.optionalString cfg.hardwareEncoding ''
+        if device=$(${lib.getExe (import ../hardware-tool.nix { inherit pkgs; })} --sunshine-device) \
+          && [[ "$device" =~ ^/dev/dri/renderD[0-9]+$ ]]; then
+          encoder=(encoder=vaapi "adapter_name=$device")
+        fi
+      ''}
+      echo "Sunshine encoder preference: ''${encoder[*]}"
+      exec ${lib.getExe pkgs.sunshine} ${settings} "''${encoder[@]}"
     '';
   };
   ready = pkgs.writeShellApplication {
@@ -189,6 +196,11 @@ in
       default = true;
     };
     autoStart = lib.mkEnableOption "start the streaming desktop on boot";
+    hardwareEncoding =
+      lib.mkEnableOption "prefer a working VA-API H.264 encoder, with software fallback"
+      // {
+        default = true;
+      };
     resolution = lib.mkOption {
       type = lib.types.strMatching "[1-9][0-9]{2,3}x[1-9][0-9]{2,3}";
       default = "1920x1080";
@@ -217,7 +229,7 @@ in
     environment.systemPackages = [ pkgs.moonlight-qt ];
     users.users.${agent}.packages = [ attach ];
     environment.etc."t3os/streaming.json".text = builtins.toJSON {
-      inherit (cfg) interfaces resolution;
+      inherit (cfg) interfaces resolution hardwareEncoding;
       apps = map (app: app.name) apps;
     };
     fonts.packages = [ pkgs.dejavu_fonts ];
@@ -258,8 +270,13 @@ in
         ExecStartPost = lib.getExe ready;
         TimeoutStartSec = "45s";
         UMask = "0077";
-        # XTest handles keyboard/mouse within Xvfb. No KMS, uinput or physical devices.
+        # Keep XTest and Xvfb for input and capture. Bind only DRM render
+        # nodes into the private /dev, never card*, input or uinput devices.
         PrivateDevices = true;
+        BindPaths = lib.optionals cfg.hardwareEncoding (
+          lib.genList (i: "-/dev/dri/renderD${toString (128 + i)}") 64
+        );
+        DeviceAllow = lib.optional cfg.hardwareEncoding "char-drm rw";
         PrivateTmp = true;
         NoNewPrivileges = true;
         KillMode = "control-group";

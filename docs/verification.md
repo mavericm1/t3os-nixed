@@ -16,7 +16,11 @@ nix run .#test-iso -- --stream
 
 * [Module checks](../tests/modules.nix) cover disabled and enabled imports,
   appliance access policy, loopback binding, version pinning and mixed
-  architecture inventory. The native flake checks also exercise the tool
+  architecture inventory. They evaluate a KVM guest with Bochs and an
+  Intel GPU using Xe, plus a bare-metal Intel machine that keeps i915.
+  [Hardware tests](../tests/test_hardware.py) use fixture PCI devices
+  and simulated encoder outcomes to exercise selection, timeout and fallback.
+  The native flake checks also exercise the tool
   profile, installer safety gates, Tailscale failure cleanup, updater
   behavior, Git policy, ISO manifests, SSH presets and local SOPS credential
   storage. Nix's shell builders run ShellCheck.
@@ -40,11 +44,17 @@ nix run .#test-iso -- --stream
   writable project state, direct and offline Nix commands, disk layout,
   local flake evaluation, Tailscale selection, Sunshine startup and shutdown,
   Moonlight availability and a separate temporary display over SSH.
+  It checks the reduced Facter record and software encoding fallback.
+  Without a guest channel, the QEMU guest agent must stay inactive.
 * `--scsi` attaches the ISO as a virtual CD-ROM and the target as a VirtIO
   SCSI disk named `drive-scsi0`. The test creates an old GPT and ext4
   filesystem in the guest. It checks that a mounted partition blocks
   selection, compares hashes of both GPT regions and the old filesystem
   after cancellation, then confirms erasure and boots the replacement OS.
+  It attaches a second display adapter and a virtio serial channel. Both
+  graphics adapters must appear in the report, and the agent must answer
+  a real [`guest-ping`](https://www.qemu.org/docs/master/interop/qemu-ga-ref.html#command-QGA-qapi-schema-guest-ping)
+  from the hypervisor on the live ISO and again after installing.
 * `--personalized` builds a private copy with disposable keys and a
   synthetic GitHub credential. It drives the full-screen installer at 80×24,
   unlocks the profile, installs with LUKS2 and types one passphrase at
@@ -61,7 +71,7 @@ nix run .#test-iso -- --stream
 ## Publish a generic ISO
 
 Run [Release live ISO](../.github/workflows/release.yml) from the Actions tab
-on `main` with an unused version such as `v0.1.0-alpha.3`. Alternatively,
+on `main` with an unused version such as `v0.1.0-alpha.4`. Alternatively,
 push a reviewed `vMAJOR.MINOR.PATCH` tag. A suffix such as `-rc.1` marks
 the release as a prerelease. The manual run creates the tag only at
 publication. A regular push to `main` leaves releases unchanged.
@@ -86,6 +96,8 @@ T3 Code installer revision and hash independently when changing them. Check
 `t3 --version` before and after `t3os update-t3`. Confirm the process ID
 stays unchanged until a requested restart and check the loopback UI.
 
+The virtual displays exercise software fallback. Verify [hardware encoding](streaming.md#check-the-encoder)
+on a real GPU or passed-through virtual function before rolling it out.
 A VM cannot establish physical firmware compatibility, Tailscale account
 approval, GitHub branch protection, real secret recovery or runtime support
 on ARM and macOS. Test those with a trusted canary before wider deployment.

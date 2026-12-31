@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "New version from main, e.g. v0.1.0-alpha.3"
+        description: "New version from main, e.g. v0.1.0-alpha.4"
         required: true
         type: string
 
@@ -132,6 +132,13 @@ jobs:
           New installs assign UID 1000 to your chosen administrator and UID 1001
           to the unprivileged agent. Existing accounts are not renumbered.
 
+          The installer records secondary and headless GPUs, offers a per-device
+          Intel Xe choice in VMs and includes Intel media drivers. Sunshine
+          tests VA-API encoding and falls back to software. Use **Host → Graphics**
+          for diagnostics. On Proxmox, enable **Options → QEMU Guest Agent** and
+          fully shut down and start the VM. The guest agent starts when the
+          guest port appears on both the live ISO and installed system.
+
           VirtIO SCSI disks such as drive-scsi0 are supported with hotplug enabled.
           To keep an older private ISO's settings on this installer, run
           **nix run github:$GH_REPO/$VERSION#manage** and choose **ISO → Refresh**.
@@ -160,6 +167,7 @@ jobs:
           The ISO SHA-256 is **$(head -1 SHA256SUMS | cut -d' ' -f1)**.
 
           [USB guide](https://github.com/$GH_REPO/blob/$VERSION/docs/installer.md)
+          · [Hardware and existing machines](https://github.com/$GH_REPO/blob/$VERSION/docs/hardware.md)
           · [Build a private installer](https://github.com/$GH_REPO/blob/$VERSION/docs/custom-iso.md)
           · [Source](https://github.com/$GH_REPO/commit/$GITHUB_SHA)
           EOF

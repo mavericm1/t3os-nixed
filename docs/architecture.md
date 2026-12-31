@@ -43,6 +43,11 @@ Operator ── reviewed fleet commit ──> one NixOS generation per target
   generic first boot. It records hardware and public identity locally.
   The fleet receives that record through a PR. A reviewed rebuild takes
   over from the bootstrap, including declarative SSH access.
+* [Hardware detection](hardware.md) keeps disk UUIDs in the NixOS-generated
+  hardware module and a small set of CPU, GPU and virtualization facts in
+  `facter.json`. Guest tools and graphics defaults live in the appliance.
+  Driver exceptions stay in reviewed host or role modules. The portable
+  package and standalone agent module leave the host hardware alone.
 * The [fleet library](../nix/fleet.nix) is usable without the template.
   Pass modules in `common`, a hostname-to-module attribute set in `hosts`
   and optional `specialArgs`. The [starter](../templates/fleet/flake.nix)

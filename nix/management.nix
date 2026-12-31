@@ -25,13 +25,18 @@ in
   inherit fleet init-fleet;
   manage = pkgs.writeShellApplication {
     name = "t3os-manage";
-    runtimeInputs = mediaTools ++ [
-      pkgs.dialog
-      pkgs.git
-      pkgs.gh
-      fleet
-      init-fleet
-    ];
+    runtimeInputs =
+      mediaTools
+      ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+        (import ./hardware-tool.nix { inherit pkgs; })
+      ]
+      ++ [
+        pkgs.dialog
+        pkgs.git
+        pkgs.gh
+        fleet
+        init-fleet
+      ];
     text = ''
       exec ${pkgs.python3}/bin/python3 -Es ${source}/installer/manage.py "$@"
     '';

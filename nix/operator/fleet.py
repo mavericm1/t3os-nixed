@@ -30,7 +30,13 @@ def main():
         "--user", help="login chosen during install, defaults to your SSH configuration"
     )
     enroll.add_argument("--base", default="main", help="fleet branch, default main")
-    enroll.add_argument(
+    mode = enroll.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--prepare",
+        action="store_true",
+        help="stage a record for manual operator edits before evaluation, without publishing",
+    )
+    mode.add_argument(
         "--publish",
         action="store_true",
         help="push a new branch and open the enrollment PR",

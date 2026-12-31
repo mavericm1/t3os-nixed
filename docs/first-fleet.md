@@ -5,7 +5,7 @@ during installation**. Use an interactive terminal for the sudo prompts.
 Keep the Proxmox console available for the first reboot.
 
 Leave `/etc/nixos` owned by root. The installer saved a recovery copy
-there. Enrollment reads five files from it. Your own Git checkout becomes
+there. Enrollment reads the machine record from it. Your own Git checkout becomes
 the input to future rebuilds. You never need to copy a checkout over
 `/etc/nixos`, change its permissions or run Git with sudo.
 
@@ -101,6 +101,11 @@ before granting write access to agents.
 
 ## 3. Enroll this VM once
 
+If you added a local module or driver workaround since installation,
+[prepare the host for review](hardware.md#enroll-a-customized-machine)
+instead of using the automatic enrollment below. The helper deliberately
+leaves extra local files behind. Return to step 4 after merging the PR.
+
 Run `t3os-manage` and choose **Enroll**. Select this machine, confirm the
 private repo and inspect the preview. Or run these commands, pausing to
 review the output of the first before running the second. Use `OWNER/REPO`
@@ -123,6 +128,8 @@ you already checked the preview.
 
 * `default.nix` names your administrator, SSH key files and service choices.
 * `hardware-configuration.nix` contains the disk UUIDs and hardware settings.
+* On newer installs, `facter.json` records graphics cards, CPU vendor,
+  virtualization flags and VM type when available.
 * `machine.nix` contains the boot policy and original state version.
 * `admin.pub` and `age.pub` contain public keys. Compare these fingerprints
   to the ones in the enrollment output and PR.

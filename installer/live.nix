@@ -46,6 +46,8 @@ let
     name = "t3os-install";
     runtimeInputs = with pkgs; [
       age
+      nixos-facter
+      kmod
       cryptsetup
       coreutils
       dialog
@@ -68,6 +70,8 @@ in
   imports = [ (modulesPath + "/installer/cd-dvd/installation-cd-minimal.nix") ];
   networking.hostName = "t3os-live";
   services.openssh.enable = false;
+  # Like the offline target, let udev detect the QEMU guest channel at boot.
+  services.qemuGuest.enable = true;
   nix.settings.experimental-features = [
     "nix-command"
     "flakes"
@@ -76,6 +80,12 @@ in
   nix.settings.flake-registry = "";
   programs.nix-ld.enable = true;
   environment.localBinInPath = true;
+  # Make the same VA-API checks usable before committing to an installation.
+  hardware.graphics = {
+    enable = true;
+    extraPackages = targets.plain.hardware.graphics.extraPackages;
+  };
+  users.groups.render.members = [ "nixos" ];
 
   boot.kernelParams = [
     "console=ttyS0,115200n8"
@@ -98,6 +108,9 @@ in
 
   environment.systemPackages = [
     installer
+    (import ../nix/hardware-tool.nix { inherit pkgs; })
+    pkgs.pciutils
+    pkgs.libva-utils
     (lib.lowPrio (import ../nix/tools { inherit pkgs; }).portable)
   ];
   services.getty.helpLine = lib.mkForce ''

@@ -30,11 +30,11 @@ Download**. Choose a tag from [Releases](https://github.com/mavericm1/t3os-nixed
 You can also use the following command in a new directory.
 
 ```sh
-nix run github:mavericm1/t3os-nixed/v0.1.0-alpha.3#download-iso -- v0.1.0-alpha.3
+nix run github:mavericm1/t3os-nixed/v0.1.0-alpha.4#download-iso -- v0.1.0-alpha.4
 ```
 
 Without Nix, download `download-iso.py` from the same release, inspect it
-and run `python3 download-iso.py v0.1.0-alpha.3` with Python 3.8 or newer.
+and run `python3 download-iso.py v0.1.0-alpha.4` with Python 3.8 or newer.
 On Windows use `py -3` in place of `python3`. Substitute the release tag
 you want. The helper streams the numbered parts into a single file and
 checks both the individual hashes and the complete ISO against `SHA256SUMS`.
@@ -72,6 +72,14 @@ as a virtual CD-ROM. A 64 GiB VirtIO SCSI disk works. A disk such as
 The installer accepts either hotplug setting. To inspect the disk from
 the live console, run `lsblk -o PATH,SIZE,MODEL,SERIAL,TRAN,RM,RO,HOTPLUG,MOUNTPOINTS`.
 
+In [Proxmox](https://github.com/proxmox/pve-docs/blob/master/qm.adoc#L1398-L1432),
+enable **VM → Options → QEMU Guest Agent** before starting the VM.
+For a running VM, shut down the guest and start it again after changing
+this option. The live image and installed system start the guest agent
+when the port appears. Verify with `systemctl is-active qemu-guest-agent`
+or **Host → Status** after installation. This is independent of disk
+hotplug and Tailscale.
+
 If the VM enters network boot or the UEFI shell after installation, eject
 the ISO and check the disk's boot order. The firmware needs its own driver
 for the disk controller. Our QEMU tests booted directly from VirtIO SCSI
@@ -105,11 +113,14 @@ missing transport value.
    granting GitHub access to enrollment and agent processes.
 5. Choose whether to enable Tailscale. If enabled, the installer offers an
    interactive login after installing the system.
-6. Choose whether to encrypt the system, home and T3 data with LUKS2. If
+6. Choose whether to encrypt the system, home and T3 data with LUKS2.
+   The installer scans [graphics and VM hardware](hardware.md). In a VM
+   it may offer Xe for a compatible Intel GPU. Leave the default **No**
+   unless the passed-through virtual function needs it. With encryption
    enabled, enter and repeat a long, unique disk passphrase using 12–256
    printable ASCII characters. The early boot keyboard uses a US layout.
    The generic installer defaults both encryption and Tailscale to off.
-7. Review your username, access, encryption, partition sizes and selected
+7. Review your username, access, encryption, graphics, partition sizes and selected
    disk. Check the model, serial, size and existing partition count again
    before typing the exact phrase, such as `ERASE /dev/nvme0n1`. An empty
    or mismatched answer cancels. The installer checks disk identity, layout

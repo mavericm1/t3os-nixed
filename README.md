@@ -37,6 +37,10 @@ nix run github:mavericm1/t3os-nixed#manage
 
 Already booted your first VM? [Create a fleet, enroll the VM and deploy
 your first update](docs/first-fleet.md). Leave `/etc/nixos` owned by root.
+For Proxmox, enable **Options → QEMU Guest Agent** and fully shut down and
+start the VM. The installed service starts when it sees the guest channel.
+[Hardware detection](docs/hardware.md) covers secondary GPUs, Intel virtual
+functions and bringing an existing machine into the fleet.
 
 For just the portable tools, run either of these commands.
 
@@ -53,6 +57,7 @@ nix shell github:mavericm1/t3os-nixed#portable
 | [Create a private fleet and understand the arguments](docs/fleet.md#what-the-initializer-arguments-mean) | `nix run .#init-fleet -- ../my-fleet https://github.com/example-org/my-fleet github:mavericm1/t3os-nixed` |
 | Build the live USB image | `nix build .#iso --out-link result-iso` |
 | Launch the Moonlight client | `nix run .#moonlight` |
+| List Linux display adapters and test VA-API encoding | `nix run .#hardware -- --check` |
 | Test an encrypted offline install in a disposable UEFI VM | `nix run .#test-iso -- --personalized --scsi --tailscale` |
 
 Use a recent [Nix with flakes and nix-command enabled](https://nix.dev/manual/nix/stable/command-ref/new-cli/nix3-flake).
@@ -73,6 +78,9 @@ Sunshine starts a dedicated virtual desktop for `agent`. Moonlight offers
 Desktop, Terminal, Chromium and, when enabled, T3 Code. They share that
 session and the agent's privileges. Pair only trusted clients. Streaming
 starts on demand and the firewall allows it on `tailscale0` by default.
+Sunshine tries hardware H.264 encoding on available render devices,
+preferring Intel, then falls back to software. Use **Host → Graphics**
+to check the driver and encoder on this machine.
 
 On the receiving computer, launch [Moonlight](https://moonlight-stream.org/)
 or use the flake.

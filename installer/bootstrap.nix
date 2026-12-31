@@ -48,4 +48,8 @@ in
   users.mutableUsers = true;
   networking.hostName = "";
   services.openssh.authorizedKeysFiles = [ "/etc/t3os/first-boot/%u" ];
+  # Graphics modules are first probed in stage 2. NixOS manages these
+  # links, so a fleet generation replaces them with its own driver policy.
+  environment.etc."modprobe.d/t3os-bootstrap.conf".source = "/etc/t3os/first-boot/graphics.conf";
+  environment.etc."modules-load.d/t3os-bootstrap.conf".source = "/etc/t3os/first-boot/modules.conf";
 }

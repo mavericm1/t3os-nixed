@@ -128,6 +128,15 @@ class Fleet(unittest.TestCase):
 
     def machine(self, path):
         path.mkdir(exist_ok=True)
+        (path / "facter.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "virtualisation": "kvm",
+                    "hardware": {"graphics_card": []},
+                }
+            )
+        )
         record = (
             (ROOT / "installer/record.nix.in")
             .read_text()
@@ -185,7 +194,7 @@ class Fleet(unittest.TestCase):
         )
         self.endpoint = "atlas.local"
         proposals.enroll(args)
-        self.assertCountEqual(self.downloads, proposals.RECORD_FILES)
+        self.assertCountEqual(self.downloads, (*proposals.RECORD_FILES, "facter.json"))
         self.assertFalse(self.prs or self.pushes)
         args.publish = True
         args.user = "mira"
@@ -225,6 +234,59 @@ class Fleet(unittest.TestCase):
             )
             self.assertEqual(count, "1048576")
 
+    def test_prepare_older_install_does_not_follow_local_imports(self):
+        self.machine(self.record)
+        default = self.record / "default.nix"
+        default.write_text(
+            default.read_text().replace(
+                "  hardware.facter.reportPath = ./facter.json;",
+                "  # local adjustments in ./custom.nix",
+            )
+        )
+        (self.record / "facter.json").unlink()
+        (self.record / "custom.nix").write_text("must not travel")
+        self.endpoint = "atlas.local"
+        args = SimpleNamespace(
+            repo=REPO,
+            host="atlas",
+            address=None,
+            user=None,
+            base="main",
+            prepare=True,
+            publish=False,
+        )
+        with patch.object(proposals, "check") as check:
+            proposals.enroll(args)
+            check.assert_not_called()
+        self.assertCountEqual(self.downloads, proposals.RECORD_FILES)
+        self.assertFalse(self.prs or self.pushes)
+        self.assertFalse(Path("hosts/atlas/custom.nix").exists())
+
+    def test_unfiltered_hardware_report_stops_enrollment(self):
+        self.machine(self.record)
+        (self.record / "facter.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "hardware": {"graphics_card": []},
+                    "smbios": {"serial_number": "private"},
+                }
+            )
+        )
+        self.endpoint = "atlas.local"
+        args = SimpleNamespace(
+            repo=REPO,
+            host="atlas",
+            address=None,
+            user=None,
+            base="main",
+            publish=True,
+        )
+        with self.assertRaisesRegex(ValueError, "Unfiltered"):
+            proposals.enroll(args)
+        self.assertFalse(self.prs or self.pushes)
+        self.assertFalse(Path("hosts/atlas/facter.json").exists())
+
     def test_operator_settings_proposal(self):
         self.machine(self.root / "hosts/atlas")
         self.base = commit("Add a host")
@@ -233,6 +295,7 @@ class Fleet(unittest.TestCase):
         ui.choose.side_effect = [
             "atlas",
             "t3Code",
+            "hardwareEncoding",
             "interfaces",
             "resolution",
             "1600x900",
@@ -242,6 +305,7 @@ class Fleet(unittest.TestCase):
         ui.confirm.return_value = True
         expected = {
             "t3Code": False,
+            "hardwareEncoding": False,
             "interfaces": ["tailscale0", "enp1s0"],
             "resolution": "1600x900",
         }
@@ -256,6 +320,7 @@ class Fleet(unittest.TestCase):
                             "tailscale": False,
                             "resolution": "1920x1080",
                             "streaming": True,
+                            "hardwareEncoding": True,
                             "autoStart": False,
                             "interfaces": ["tailscale0"],
                         },

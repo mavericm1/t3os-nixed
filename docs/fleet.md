@@ -272,28 +272,64 @@ tailnet or firewall.
    requirement. Use a host-specific setting first. A missing executable is
    insufficient grounds for a PR.
 
-Example for a diagnosed host-wide file watcher limit, as the agent on an
-enrolled machine with GitHub access.
+For example, suppose a project on `atlas` exhausted the kernel's inotify
+watches. As the agent on the enrolled host, check the current per-user
+limit. Only propose an increase if the measured limit is too low.
+
+```sh
+before=$(cat /proc/sys/fs/inotify/max_user_watches)
+echo "$before"
+```
+
+With GitHub access configured, start a proposal.
 
 ```sh
 t3os-fleet start watch-limit
-# Enter the isolated checkout printed by the command.
-# Edit settings/hosts/atlas.json, preserving any other keys.
-git add -- settings/hosts/atlas.json
-git diff --cached
-git commit -m "Raise the file watcher limit on atlas"
-t3os-fleet check
-t3os-fleet submit \
-  --why "The running kernel limits watchers across processes. A dev shell cannot raise it." \
-  --scope "Only atlas. Include the measured limit, failure and evaluation result here." \
-  --rollback "Revert this change and switch atlas to its prior generation."
 ```
 
-The example file could contain the following after verifying the machine's
-current limit.
+In the same terminal, change into the directory printed after
+`Isolated checkout`. Add this setting to `settings/hosts/atlas.json`,
+preserving any existing keys.
 
 ```json
 { "sysctl": { "fs.inotify.max_user_watches": 1048576 } }
+```
+
+Review the staged change before committing.
+
+```sh
+git add -- settings/hosts/atlas.json
+git diff --cached
+```
+
+Commit only the intended change and check the fleet.
+
+```sh
+git commit -m "Raise the file watcher limit on atlas"
+t3os-fleet check
+```
+
+If the check passes, submit the proposal with the observed failure,
+the affected host and a rollback plan.
+
+```sh
+t3os-fleet submit \
+  --why "The project exhausted inotify watches. A dev shell cannot raise this kernel limit." \
+  --scope "Only atlas, from $before to 1048576 watches per user. Fleet evaluation passed." \
+  --rollback "Revert this PR and deploy the reviewed revert to atlas."
+```
+
+The agent hands the PR to the operator for review. For SSH deployments,
+wait for checks, merge, then [preview and sign for Atlas](signed-deployments.md#approve-a-merged-change)
+on the trusted workstation. Hosts configured for [GitHub reviews](deployment.md)
+require independent approval before the merge. For a host in manual mode,
+[deploy the reviewed revision](#deploy-one-reviewed-host).
+
+After activation, the agent can confirm that the command below prints
+`1048576` on Atlas and retry the operation that exhausted the watches.
+
+```sh
+cat /proc/sys/fs/inotify/max_user_watches
 ```
 
 Only `settings/fleet.json` and `settings/hosts/<enrolled-name>.json` are

@@ -91,7 +91,7 @@ to the machine's recorded devices. Leave `/etc/nixos` alone.
 
 ## Review and watch a rollout
 
-For example, have the agent propose [a required driver change](fleet.md#agent-workflow).
+For example, have the agent [propose a higher file watcher limit](fleet.md#agent-workflow).
 The [PR workflow](../templates/fleet/.github/workflows/evaluate.yml)
 checks the history of agent branches, evaluates all hosts with locked
 inputs, compares system output paths with the base revision and builds
@@ -104,29 +104,45 @@ edits. Both methods require a merged PR for the current branch tip, a
 successful `evaluate.yml` run for that exact PR head and a Git tree identical
 to that head. The [reader](../nix/deployment/approved.py) also checks the
 installed approval method. GitHub mode requires branch protection and an
-independent review before merging. In SSH mode, run `t3os-fleet approve atlas`
-on the signing workstation **after** merging. A direct push, changed tree
+independent review before merging. In SSH mode, [preview and sign for
+one host or the fleet](signed-deployments.md#approve-a-merged-change)
+on the trusted workstation **after** merging. A direct push, changed tree
 or missing check blocks deployment. Use a new reviewed PR to recover.
 The host checks the latest tip and may skip intermediate merges while offline.
 Review the entire change since your last authorization.
 
-The timer starts five minutes after boot and checks every 15 minutes by
-default, with up to two minutes of jitter. It builds this host from a
+The first check is scheduled five minutes after boot. By default, the
+next check is 15 minutes after the last run finishes. The timer adds up
+to two minutes of random delay. The service builds this host from a
 fresh root-only checkout in `/var/lib/t3os-deploy` with lock updates and
 import-from-derivation disabled. Only the GitHub and Git readers receive
 the reader token. The host rechecks the branch and approval after building.
 
-Use **Host → Deployments** to see logs or check now. The equivalent
-administrator commands are below.
+To watch the timer, use **Host → Deployments → Status** or run these
+commands as the administrator on the host. You can also
+[check the result over SSH](signed-deployments.md#check-the-result).
 
 ```sh
 systemctl list-timers t3os-deploy.timer
-sudo systemctl start t3os-deploy.service
 sudo journalctl -u t3os-deploy -u t3os-deploy-verify -n 50 --no-pager
+```
+
+The first completed transaction creates `status.json`. Check its `commit`
+against the revision you expect. During a trial or while waiting for a
+reboot, `pending.json` in the same directory describes the new update.
+The last result can still refer to a previous revision.
+
+```sh
 sudo cat /var/lib/t3os-deploy/status.json
 ```
 
-A staged or interrupted update has a `pending.json` in the same directory.
+To run a check **now**, choose **Host → Deployments → Check** or run
+the following command. It can activate an approved revision immediately.
+
+```sh
+sudo systemctl start t3os-deploy.service
+```
+
 A manually selected different system profile blocks further updates.
 Once a revision has been applied or rolled back, the timer skips that SHA.
 For a safe initial rollout, put only one host in `automatic` mode. Check

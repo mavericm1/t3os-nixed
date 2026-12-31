@@ -13,6 +13,38 @@ operator commands from a trusted version of T3OS Nixed. Running `nix run
 lockfile. Use the public package from outside the checkout if an agent
 can change the private repository.
 
+**Already set up?** [Approve one host](#approve-a-merged-change),
+[roll out to all hosts](#roll-out-to-all-hosts) or [check the result](#check-the-result).
+
+## How a change reaches a host
+
+An [agent proposal](fleet.md#agent-workflow) and a
+[distribution update](updates.md#t3os-nixed-distribution) follow the same
+path after review. The signing key stays on the operator's workstation.
+
+```mermaid
+sequenceDiagram
+    participant O as Operator
+    participant G as Fleet on GitHub
+    participant H as Enrolled host
+    Note over O,G: An agent proposes a host setting<br/>or a maintainer opens a lockfile PR
+    G-->>O: Report fleet checks
+    O->>G: Review the diff and merge
+    O->>G: Preview the remote tip
+    O->>G: Publish an SSH-signed Git tag<br/>for one host or the fleet
+    H->>G: Poll for approval on the timer
+    G-->>H: Tag and matching revision
+    Note over H: Verify, build<br/>and recheck
+    Note over G,H: Try live if safe in automatic mode.<br/>Otherwise stage until you reboot.
+    Note over O,H: After activation, check health, the commit and the expected behavior.
+```
+
+| When | What the operator does |
+| --- | --- |
+| [First setup](#prepare-the-workstation) | Merge the setup PR, [bootstrap once](#bootstrap-once) over SSH and reboot when ready to install the trust policy, reader and timer. |
+| [Routine update](#approve-a-merged-change) | Sign the merged revision. Each opted-in host pulls its own configuration from GitHub. No SSH connection to the host is required to sign. |
+| [Manual deployment](fleet.md#deploy-from-a-workstation) | Deploy the reviewed configuration yourself for a host in manual mode, a failed bootstrap receipt or an expired reader. |
+
 ## Prepare the workstation
 
 Use a workstation whose login, SSH agent, terminal and signing files
@@ -123,41 +155,148 @@ branch tip is normal.
 
 ## Try one change
 
-Run `t3os-fleet canary atlas` and confirm the PR. Its only change is a
-marker for `/etc/t3os/deployment-test`. Review the diff, wait for CI and
-merge. The machine should continue waiting. On the workstation, run
-the same approval command you will use for routine changes.
+Run `t3os-fleet canary atlas` on the workstation and confirm the PR. Its
+only change is a marker for `/etc/t3os/deployment-test`. Review the diff,
+wait for CI and merge. The machine should keep waiting for your approval.
+
+[Preview and sign for Atlas](#approve-a-merged-change), then
+[check the result](#check-the-result). If the change was staged, reboot
+when ready. Once it is active, read the marker.
 
 ```sh
-t3os-fleet approve atlas
-```
-
-Check the PR, full commit ID and list of hosts. The helper shows changes
-since the last local authorization for each target, including intervening
-merges. Inspect the full patch and any referenced inputs. Type the
-displayed `approve <short-commit>` and unlock the signing key to publish.
-`--preview` ends before signing. The tool rechecks the branch and CI
-before pushing a single signed tag. It never force-updates a tag.
-
-Let the [deployment timer](deployment.md#review-and-watch-a-rollout)
-run or choose **Host → Deployments → Check** on the machine. To check
-immediately over SSH and inspect the result, use the following commands.
-
-```sh
-ssh -t ADMIN@atlas sudo systemctl start t3os-deploy.service
-ssh -t ADMIN@atlas 'sudo journalctl -u t3os-deploy -u t3os-deploy-verify -n 30 --no-pager'
 ssh ADMIN@atlas cat /etc/t3os/deployment-test
 ```
 
-For a staged change, reboot when ready before checking the marker.
-Run `t3os-fleet canary atlas --remove`, review and merge the cleanup PR,
-then run `t3os-fleet approve atlas` again.
+Run `t3os-fleet canary atlas --remove` to propose cleanup. Review the
+second PR, wait for checks, merge and sign the new revision for Atlas.
+After it activates, confirm that the file is gone.
 
-For a wider rollout, run `t3os-fleet approve --all` after checking one
-machine on the **same** branch tip. The prompt lists every host in that
-revision. The tag names them explicitly. Only opted-in hosts trusting
-the signing key can use it. A machine that already processed the commit
-skips it. If the branch moved, review the new revision and test it first.
+```sh
+ssh ADMIN@atlas 'test ! -e /etc/t3os/deployment-test && echo "Marker removed"'
+```
+
+## Approve a merged change
+
+On the **trusted signing workstation**, start at the root of a trusted
+fleet or T3OS Nixed checkout. Replace `atlas` with an enrolled hostname.
+[Without a checkout](#command-name-and-where-to-run-it), use the public package.
+
+After the PR passes checks and merges, preview the update for one host.
+
+```sh
+nix run .#fleet -- approve atlas --preview
+```
+
+Check the repository, branch, PR, **full merge commit** and target host.
+The command reads the current remote branch tip, even if your local
+checkout is behind. If the tag already exists, it verifies and reports
+that approval and stops. Otherwise it shows the diff since this workstation's
+last approval for that host, including intervening merges. On first use,
+review the whole fleet. Inspect any changed inputs as well as the diff.
+A preview signs and publishes nothing.
+
+To authorize that host, run the command again without `--preview`.
+
+```sh
+nix run .#fleet -- approve atlas
+```
+
+The helper reads the tip again and offers to show the full patch. **If
+the commit or targets differ from your preview, cancel and review again.**
+In an interactive terminal, type the displayed phrase (`approve`, a space
+and the first eight characters of the merge commit), then unlock your SSH key.
+The helper rechecks the branch and CI before pushing one signed Git tag.
+It never force-updates a tag.
+
+### Roll out to all hosts
+
+Use `--all` in place of a hostname to sign once for the current inventory.
+If you started with one host, [verify it](#check-the-result) before
+approving the rest. Compare the full commit in the fleet preview with
+the one you tested. If the branch moved, review and test the new tip first.
+
+```sh
+nix run .#fleet -- approve --all --preview
+```
+
+Review the hostname list and changes for each group of hosts. The first
+host may appear as `Already authorized from this workstation`. When the
+commit and scope are right, publish the fleet approval.
+
+```sh
+nix run .#fleet -- approve --all
+```
+
+The tag names every enrolled host **at this revision**.
+Only machines using SSH approvals in `automatic` or `next-boot` mode
+that trust the key for this repository and branch can act on it. A host
+skips a commit it already processed.
+
+**Approval scope and configuration scope are separate.** For example, a
+watch limit in `settings/hosts/atlas.json` still applies only to Atlas.
+Signing with `--all` authorizes each host's complete configuration at that
+commit, including other changes it may have missed. A host whose resulting
+system is unchanged skips activation.
+
+### Command name and where to run it
+
+`fleet` is the flake package. `t3os-fleet` is its executable. The flake
+has no `.#t3os-fleet` output. In `nix run .#fleet -- approve atlas`,
+Nix passes everything after `--` to `t3os-fleet`.
+
+* At the root of the private fleet checkout (`flake.nix` and `hosts/`),
+  the helper reads the repository from `origin`.
+* In the T3OS Nixed checkout, it uses the single fleet saved by
+  `setup-signing`. If you have several fleets, pass `--repo`.
+* Outside either checkout, or if an agent can change the checkout,
+  run the public package from a trusted directory. Replace the example
+  repository and branch with your own. Omit `--preview` when ready to sign.
+
+```sh
+nix run github:mavericm1/t3os-nixed#fleet -- approve atlas \
+  --repo example-org/my-fleet --base main --preview
+```
+
+`--repo` accepts a GitHub URL or `OWNER/REPO` and overrides discovery.
+`--base` selects the branch, defaulting to the saved branch or `main`.
+Even a preview needs your `gh` login and the signing key files for that fleet.
+
+In the [Nix shell from setup](#prepare-the-workstation),
+`t3os-fleet approve atlas --preview` runs the same preview.
+**Fleet → Signing** in `t3os-manage` offers interactive approval for one
+host or all hosts. For a preview without a signing prompt, use the CLI.
+
+### Check the result
+
+On the workstation, replace `ADMIN@atlas` with your SSH destination.
+These commands observe the [deployment timer](deployment.md#review-and-watch-a-rollout)
+and logs without starting an update.
+
+```sh
+ssh ADMIN@atlas systemctl list-timers t3os-deploy.timer
+ssh -t ADMIN@atlas 'sudo journalctl -u t3os-deploy -u t3os-deploy-verify -n 30 --no-pager'
+```
+
+`Waiting for an SSH approval` means the current tip has no matching tag.
+If the branch advanced, review the new tip. For a staged change, reboot
+when ready. After the transaction finishes, check the recorded result.
+
+```sh
+ssh -t ADMIN@atlas 'sudo cat /var/lib/t3os-deploy/status.json'
+```
+
+Match `commit` to the revision you signed. Look for `active` after a live
+trial, `verified` after a staged boot or `unchanged` for the same system
+output. Verify the actual behavior before rolling out further. For a
+rollback, follow [health checks and recovery](deployment.md#health-checks-and-recovery).
+
+**Optional immediate check.** Use **Host → Deployments → Check** on
+the host or start the service over SSH. This runs the normal approval
+checks immediately and can activate a signed change.
+
+```sh
+ssh -t ADMIN@atlas sudo systemctl start t3os-deploy.service
+```
 
 ## What is trusted
 

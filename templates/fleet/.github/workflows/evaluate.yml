@@ -1,0 +1,47 @@
+name: Evaluate fleet
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  fleet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check every commit of an agent proposal
+        if: >-
+          startsWith(github.head_ref, 't3os/agent-') ||
+          startsWith(github.head_ref, 't3os/refresh-lock-') ||
+          contains(fromJSON(vars.T3OS_AGENT_LOGINS || '[]'), github.event.pull_request.user.login)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+          base, head = os.environ["BASE"], os.environ["HEAD"]
+          refresh = os.environ["BRANCH"].startswith("t3os/refresh-lock-")
+          settings = r"settings/(fleet|hosts/[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)[.]json"
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True)
+          for row in git("rev-list", "--reverse", "--parents", f"{base}..{head}").splitlines():
+              commit, *parents = row.split()
+              if parents != [base]:
+                  raise SystemExit("Rebase the proposal onto the current fleet branch.")
+              paths = git("diff", "--no-renames", "--name-only", "-z", base, commit)
+              for path in filter(None, paths.split("\0")):
+                  allowed = path == "flake.lock" if refresh else re.fullmatch(settings, path)
+                  if not allowed:
+                      raise SystemExit("Agent proposals cannot modify protected files.")
+                  entry = git("ls-tree", commit, "--", path)
+                  if entry and not entry.startswith("100644 blob "):
+                      raise SystemExit("Only regular, non-executable files are allowed.")
+              base = commit
+          PY
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Evaluate all host configurations with locked inputs
+        run: nix flake check --no-build --all-systems --no-update-lock-file --option allow-import-from-derivation false

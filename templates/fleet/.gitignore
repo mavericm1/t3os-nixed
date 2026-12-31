@@ -1,0 +1,9 @@
+result
+result-*
+.direnv/
+.env*
+*.key
+*.pem
+*.dec.*
+*.plaintext*
+keys.txt

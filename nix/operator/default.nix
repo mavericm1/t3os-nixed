@@ -1,0 +1,24 @@
+{
+  lib,
+  writeShellApplication,
+  python3,
+  age,
+  sops,
+  openssh,
+  git,
+  gh,
+}:
+writeShellApplication {
+  name = "t3os-fleet";
+  runtimeInputs = [
+    age
+    sops
+    openssh
+    git
+    gh
+  ];
+  text = ''
+    export T3OS_DISTRIBUTION=${import ../source.nix lib}
+    exec ${python3}/bin/python3 -Es ${./.}/fleet.py "$@"
+  '';
+}

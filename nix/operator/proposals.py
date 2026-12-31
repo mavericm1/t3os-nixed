@@ -1,0 +1,376 @@
+"""GitHub proposals. Only publish() writes to a remote. No deployment credentials."""
+
+import hashlib
+import json
+import os
+import pwd
+import re
+import socket
+import subprocess
+import tempfile
+from pathlib import Path
+
+RECORD_FILES = (
+    "default.nix",
+    "hardware-configuration.nix",
+    "machine.nix",
+    "operator.pub",
+    "age.pub",
+)
+REPO = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*")
+HOST = re.compile(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
+AGENT = Path("/etc/t3os/agent")
+
+
+def is_agent():
+    return (
+        AGENT.is_file()
+        and AGENT.read_text().strip() == pwd.getpwuid(os.getuid()).pw_name
+    )
+
+
+def require_operator():
+    if is_agent():
+        raise ValueError(
+            "Operator action. Agents may propose settings or refresh the configured flake lock."
+        )
+
+
+def run(*cmd, **kwargs):
+    return subprocess.run(cmd, text=True, check=True, **kwargs)
+
+
+def output(*cmd, **kwargs):
+    return run(*cmd, stdout=subprocess.PIPE, **kwargs).stdout.strip()
+
+
+def repository(name, base):
+    if not REPO.fullmatch(name):
+        raise ValueError("Use GitHub OWNER/REPOSITORY, without a URL or credentials.")
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9/_.-]*", base):
+        raise ValueError("Invalid base branch.")
+    run("git", "check-ref-format", "refs/heads/" + base)
+    return f"https://github.com/{name}.git"
+
+
+def configured_repo():
+    path = Path("/etc/t3os/fleet.json")
+    if not path.exists():
+        path = (
+            Path(os.getenv("XDG_CONFIG_HOME", Path.home() / ".config"))
+            / "t3os/fleet.json"
+        )
+    if not path.is_file():
+        raise ValueError(
+            "Set t3os.fleet.repository or configure ~/.config/t3os/fleet.json."
+        )
+    data = json.loads(path.read_text())
+    return data["repository"], data.get("baseBranch", "main"), data.get("tokenFile")
+
+
+def github_env(token_file):
+    # Only Git transport and gh need this credential. No token in Git URLs, arguments or Nix.
+    env = dict(
+        os.environ,
+        GH_HOST="github.com",
+        GH_PROMPT_DISABLED="1",
+        GIT_TERMINAL_PROMPT="0",
+    )
+    if token_file:
+        token = Path(token_file).read_text().strip()
+        if not token or "\n" in token:
+            raise ValueError("Expected one GitHub token in the configured file.")
+        env["GH_TOKEN"] = token
+    return env
+
+
+def transport(*args, token_file=None):
+    run(
+        "git",
+        "-c",
+        "credential.helper=",
+        "-c",
+        "credential.helper=!gh auth git-credential",
+        *args,
+        env=github_env(token_file),
+    )
+
+
+def checkout(repo, base, topic, token_file=None, *, agent=False):
+    url = repository(repo, base)
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,74}", topic):
+        raise ValueError(
+            "Use a short lowercase topic containing letters, digits and dashes."
+        )
+    parent = Path.home() / "Code/fleet-changes"
+    parent.mkdir(parents=True, exist_ok=True)
+    prefix = "agent-" if agent else ""
+    dest = Path(tempfile.mkdtemp(prefix=f"{prefix}{topic}-", dir=parent))
+    transport(
+        "clone",
+        "--branch",
+        base,
+        "--single-branch",
+        url,
+        str(dest),
+        token_file=token_file,
+    )
+    os.chdir(dest)
+    run("git", "switch", "-c", f"t3os/{dest.name}")
+    if agent:
+        # Make accidental edits fail in editors. The publish-time history check
+        # and the fleet's GitHub rules are independent of local permissions.
+        paths = run("git", "ls-files", "-z", stdout=subprocess.PIPE).stdout.split("\0")
+        for path in filter(None, paths):
+            file = Path(path)
+            if (
+                not path.startswith("settings/")
+                and not file.is_symlink()
+                and file.is_file()
+            ):
+                file.chmod(file.stat().st_mode & ~0o222)
+    # Freshly provisioned users may have no Git identity. Configure only this checkout.
+    if subprocess.run(
+        ["git", "config", "--get", "user.email"], stdout=subprocess.DEVNULL, check=False
+    ).returncode:
+        account = json.loads(output("gh", "api", "user", env=github_env(token_file)))
+        login = account["login"]
+        run("git", "config", "--local", "user.name", login)
+        run(
+            "git",
+            "config",
+            "--local",
+            "user.email",
+            f"{account['id']}+{login}@users.noreply.github.com",
+        )
+    print(f"Isolated checkout: {dest}", flush=True)
+    if agent:
+        print("Only change settings/fleet.json or settings/hosts/<hostname>.json.")
+
+
+def nix_environment():
+    env = os.environ.copy()
+    for var in ("GH_TOKEN", "GITHUB_TOKEN", "SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE"):
+        env.pop(var, None)
+    return env
+
+
+def check(*, allow_empty=False):
+    env = nix_environment()
+    flags = [
+        "--no-update-lock-file",
+        "--option",
+        "allow-import-from-derivation",
+        "false",
+    ]
+    run("nix", "flake", "check", "--no-build", "--all-systems", *flags, env=env)
+    hosts = json.loads(
+        output(
+            "nix",
+            "eval",
+            "--json",
+            ".#nixosConfigurations",
+            "--apply",
+            "builtins.attrNames",
+            *flags,
+            env=env,
+        )
+    )
+    if not hosts and not allow_empty:
+        raise ValueError("No fleet machines found in this flake.")
+    print("Evaluated hosts:", ", ".join(hosts) or "(empty fleet)")
+    return hosts
+
+
+def validate_history(parent, head, *, required_host=None, update_paths=None):
+    """Check every commit that would travel, including changes later reverted."""
+    settings = set()
+    for row in output(
+        "git", "rev-list", "--reverse", "--parents", f"{parent}..{head}"
+    ).splitlines():
+        commit, *parents = row.split()
+        if parents != [parent]:
+            raise ValueError("Use a linear proposal based on the current fleet branch.")
+        changed = run(
+            "git",
+            "diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            parent,
+            commit,
+            stdout=subprocess.PIPE,
+        ).stdout
+        for path in filter(None, changed.split("\0")):
+            if required_host:
+                allowed = path in {
+                    f"hosts/{required_host}/{name}" for name in RECORD_FILES
+                }
+            elif update_paths is not None:
+                allowed = path in update_paths or (
+                    "t3os-nixed/" in update_paths and path.startswith("t3os-nixed/")
+                )
+            else:
+                host = Path(path).stem
+                local = HOST.fullmatch(host) and path == f"settings/hosts/{host}.json"
+                allowed = path == "settings/fleet.json" or local
+                if local:
+                    settings.add(host)
+            if not allowed:
+                raise ValueError(
+                    f"Protected fleet file {path!r}. Only operators maintain instructions and scripts."
+                )
+            entry = output("git", "ls-tree", commit, "--", path)
+            if entry and not entry.startswith("100644 blob "):
+                raise ValueError(f"Expected a regular non-executable file: {path!r}")
+            if entry and not required_host and update_paths is None:
+                data = json.loads(output("git", "show", f"{commit}:{path}"))
+                if not isinstance(data, dict) or set(data) - {
+                    "services",
+                    "sysctl",
+                    "tcpPorts",
+                    "udpPorts",
+                }:
+                    raise ValueError(
+                        f"Unsupported settings in {path}. See settings/hosts/README.md."
+                    )
+        parent = commit
+    return settings
+
+
+def publish(
+    repo, base, title, body, token_file=None, required_host=None, update_paths=None
+):
+    url = repository(repo, base)
+    branch = output("git", "branch", "--show-current")
+    if not re.fullmatch(r"t3os/[a-z0-9][a-z0-9_-]*", branch) or branch == base:
+        raise ValueError("Use an isolated proposal branch created with t3os-fleet.")
+    if output("git", "remote", "get-url", "origin") != url:
+        raise ValueError("The checkout does not match the configured fleet repository.")
+    if output("git", "status", "--porcelain"):
+        raise ValueError("Review and commit only the intended files before submitting.")
+    transport("fetch", "origin", base, token_file=token_file)
+    parent = output("git", "rev-parse", "FETCH_HEAD")
+    head = output("git", "rev-parse", "HEAD")
+    run("git", "merge-base", "--is-ancestor", parent, head)
+    if not output("git", "diff", "--name-only", parent, head):
+        raise ValueError("There are no changes to propose.")
+    settings = validate_history(
+        parent, head, required_host=required_host, update_paths=update_paths
+    )
+    run("git", "--no-pager", "diff", "--check", parent, head)
+    run("git", "--no-pager", "diff", "--stat", parent, head)
+    hosts = check(allow_empty=update_paths is not None)
+    if required_host and required_host not in hosts:
+        raise ValueError("The fleet inventory did not pick up the new host.")
+    if settings.difference(hosts):
+        raise ValueError("Settings refer to an unknown host.")
+    if head != output("git", "rev-parse", "HEAD") or output(
+        "git", "status", "--porcelain"
+    ):
+        raise ValueError(
+            "The checkout changed during evaluation. Recheck your changes."
+        )
+    # Push exactly the checked commit. Never force, merge or activate a host here.
+    transport("push", url, f"{head}:refs/heads/{branch}", token_file=token_file)
+    run(
+        "gh",
+        "pr",
+        "create",
+        "--repo",
+        repo,
+        "--base",
+        base,
+        "--head",
+        branch,
+        "--title",
+        title,
+        "--body-file",
+        "-",
+        env=github_env(token_file),
+        input=body
+        + "\n\nEvaluated with locked inputs (no build): "
+        + ", ".join(hosts)
+        + "\n",
+    )
+
+
+def submit(args):
+    why = args.why.strip()
+    if not why or not args.scope.strip() or not args.rollback.strip():
+        raise ValueError(
+            "Describe why Nix alone is insufficient, the scope and the rollback."
+        )
+    repo, base, token_file = configured_repo()
+    os.chdir(output("git", "rev-parse", "--show-toplevel"))
+    title = output("git", "log", "-1", "--format=%s")
+    body = (
+        f"## Why the OS must change\n{why}\n\n## Affected hosts and behavior\n"
+        f"{args.scope}\n\n## Rollback\n{args.rollback}"
+    )
+    publish(repo, base, title, body, token_file)
+
+
+def enroll(args):
+    if not args.repo:
+        path = Path("/etc/t3os/enroll-repository")
+        if not path.exists():
+            raise ValueError(
+                "Provide the fleet repository, e.g. t3os-fleet enroll OWNER/REPO."
+            )
+        args.repo = path.read_text().strip()
+    name = args.host or socket.gethostname()
+    if not HOST.fullmatch(name):
+        raise ValueError("Use the hostname selected during installation.")
+    if args.address and not args.host:
+        raise ValueError("--address needs a remote hostname.")
+    if args.address and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]*", args.address):
+        raise ValueError("Expected a hostname or IP address.")
+    checkout(args.repo, args.base, "enroll-" + name)
+    destination = Path("hosts", name)
+    if (
+        destination.exists()
+        or not Path("hosts").is_dir()
+        or not Path("flake.nix").is_file()
+    ):
+        raise ValueError(
+            "Expected a fleet repository with no existing entry for this hostname."
+        )
+    destination.mkdir()
+    for filename in RECORD_FILES:
+        source = Path("/etc/nixos/hosts", name, filename)
+        if args.host:
+            remote = "operator@" + (args.address or name + ".local")
+            data = run(
+                "ssh", "-T", remote, "cat", str(source), stdout=subprocess.PIPE
+            ).stdout
+        else:
+            data = source.read_text()
+        if not data.strip() or "PRIVATE KEY" in data or "AGE-SECRET-KEY-" in data:
+            raise ValueError(f"Refusing invalid enrollment file {filename}")
+        (destination / filename).write_text(data)
+    run("ssh-keygen", "-lf", destination / "operator.pub")
+    recipient = (destination / "age.pub").read_text().strip()
+    if not re.fullmatch(r"age1[a-z0-9]+", recipient):
+        raise ValueError("Invalid host age recipient.")
+    run("age", "-r", recipient, input="", stdout=subprocess.DEVNULL)
+    fingerprint = hashlib.sha256((destination / "age.pub").read_bytes()).hexdigest()
+    print(f"Compare age.pub SHA-256 with the install console: {fingerprint}")
+    run("git", "add", "--", destination)
+    run("git", "--no-pager", "diff", "--cached", "--", destination)
+    if not args.publish:
+        if name not in check():
+            raise ValueError("The fleet inventory did not pick up the new host.")
+        print("Preview only. Repeat enrollment with --publish to open a PR.")
+        return
+    title = f"Enroll {name} in the NixOS fleet"
+    run("git", "commit", "-m", title, "--", destination)
+    publish(
+        args.repo,
+        args.base,
+        title,
+        f"Add the public machine record for `{name}`.\n\n"
+        f"Verify the operator key, disk UUIDs and age recipient before approving.\n\n"
+        f"age.pub SHA-256: {fingerprint}\n\nNo deployment was requested.",
+        required_host=name,
+    )

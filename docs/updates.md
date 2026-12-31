@@ -1,0 +1,119 @@
+# Two independent update paths
+
+## T3 Code application
+
+The appliance supplies `nix-ld` so the unmodified upstream Linux binary can
+run. The actual application is installed per user outside the Nix store.
+On a portable profile, `t3os install-t3` explicitly opts in to that user-level
+change. On an existing NixOS installation without the managed module, enable
+[`programs.nix-ld.enable`](https://github.com/nix-community/nix-ld) through
+the host's usual configuration first.
+
+The [wrapper](../nix/tools/install-t3.sh) downloads a specific revision of
+[the official shell installer](https://github.com/pingdotgg/t3code/blob/05565107229ae43017a12f14cdb3efe22280bfb9/scripts/install.sh)
+and checks its SHA-256 before executing it. The installer verifies the release
+archive against upstream checksums and checks the executable. The installer
+revision is pinned independently of the application release. This trusts the
+upstream release channel. For reproducible version selection, set an exact
+version in the fleet.
+
+On the appliance, the lingering user service installs stable on the first
+online start. Subsequent starts reuse the installed CLI offline unless a
+configured pin requires a different version. It runs `t3 serve` on loopback.
+Let systemd manage this instance. Starting a second background service with
+`t3 up` or `t3 service install` can conflict with it.
+
+```sh
+ssh agent@atlas.local t3 --version
+ssh agent@atlas.local t3os update-t3
+ssh agent@atlas.local systemctl --user status t3os
+```
+
+`t3os update-t3` invokes the [native updater](https://github.com/pingdotgg/t3code/blob/main/docs/user/background-service.md)
+and verifies the resulting CLI version. It leaves the running managed server
+alone. A new CLI version can differ from the version serving an active session.
+When interruption is safe, restart from an independent connection.
+
+```sh
+# Apply an already installed update.
+ssh agent@atlas.local systemctl --user restart t3os
+
+# Or update, restart and check that the loopback UI responds in a single step.
+ssh agent@atlas.local t3os update-t3 --restart
+```
+
+The portable profile cannot restart a managed service. For a portable install
+you can request a specific release with `T3CODE_VERSION=0.1.18 t3os install-t3`
+or follow nightly with `T3CODE_CHANNEL=nightly t3os update-t3`. Back up
+application data before changing channels. You may need to wait for stable
+to catch up.
+
+For a fleet pin, use a reviewed host or role module. For example, set
+`t3os.server.version = "0.1.18";` on a canary before changing `common.nix`.
+The managed wrapper follows that policy, including manual updates. A changed
+unit can restart during NixOS activation. Plan a maintenance window.
+The wrapper does not pass `--allow-downgrade`. Rolling back a NixOS generation
+cannot undo T3 Code database migrations. The upstream runtime, user data and
+launcher remain user-owned. The pin controls the managed workflow.
+A user can still run a separately downloaded executable.
+
+## T3OS Nixed distribution
+
+A fleet pins its OS module and dependencies through `flake.lock`.
+Choose the command matching the fleet input. Each preview and publication
+uses a fresh isolated clone. Compare the reviewed PR with your preview
+because upstream can move between the two commands.
+
+**Published flake.** In the operator's fleet checkout, run the following.
+
+```sh
+nix run .#fleet -- update example-org/my-fleet
+nix run .#fleet -- update example-org/my-fleet --publish
+```
+
+The helper runs `nix flake update t3os`, checks the complete inventory and
+opens a review PR for the lockfile. It exits successfully without a PR if
+the input is current. A fixed commit or tag remains fixed until an operator
+chooses another ref.
+
+On a managed agent account with a configured GitHub source and approved
+proposal credential, `t3os-fleet update` previews this same upstream refresh.
+When an operator requests an OS update, `t3os-fleet update --publish` can
+propose just the resulting `flake.lock`. Repository, base, ref and snapshot
+overrides are refused. This route cannot edit managed instructions or scripts.
+
+**Local snapshot.** From a freshly updated, trusted T3OS Nixed checkout,
+run the following as an operator. Using an older copy of the command would
+request that older distribution.
+
+```sh
+nix run .#fleet -- update example-org/my-fleet --vendored
+nix run .#fleet -- update example-org/my-fleet --vendored --publish
+```
+
+This replaces only the tracked `t3os-nixed/` snapshot in the proposal clone
+and updates its lock. Inventory, roles, policy, encrypted secrets and CI
+remain fleet-owned. Review upstream template changes separately.
+
+**Move from a snapshot to the published flake.** Run the following as an
+operator, replacing `example-org/my-fleet` with your private repository.
+
+```sh
+nix run .#fleet -- update example-org/my-fleet --input github:mavericm1/t3os-nixed
+nix run .#fleet -- update example-org/my-fleet --input github:mavericm1/t3os-nixed --publish
+```
+
+The migration PR changes the input URL, removes the obsolete snapshot and
+refreshes the lock. The same option can select another reviewed branch or
+tag. The GitHub credential used to propose changes does not automatically
+authorize Nix to fetch private flake inputs. Configure private input access
+on trusted builders separately, or retain the local snapshot.
+
+## Rollback
+
+Review source and lock changes together. After approval, [deploy one host](fleet.md#deploy-one-reviewed-host)
+and check it before updating the rest. To recover, choose a previous
+generation in systemd-boot, or run `sudo nixos-rebuild switch --rollback`
+on the machine as the operator. Revert the source PR to keep the next
+deployment consistent. Keep known-good generations until the rollout
+finishes. Back up mutable data and handle credential revocation separately.

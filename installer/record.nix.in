@@ -1,0 +1,17 @@
+# Copied to hosts/<hostname>/default.nix by the installer.
+{ config, lib, ... }:
+{
+  imports = [ ./hardware-configuration.nix ./machine.nix ];
+  services.tailscale.enable = lib.mkDefault @tailscale@;
+  t3os.fleet.repository = lib.mkDefault @repository@;
+  users.users.operator.openssh.authorizedKeys.keyFiles = [ ./operator.pub ];
+  users.users.${config.t3os.user}.openssh.authorizedKeys.keyFiles = [ ./operator.pub ];
+
+  # The age identity was generated locally during installation. Only age.pub travels.
+  sops.age.keyFile = "/var/lib/sops-nix/key.txt";
+  sops.age.sshKeyPaths = [ ];
+  sops.gnupg.sshKeyPaths = [ ];
+  # After running `nix run .#fleet -- secrets edit <hostname>`, opt in per key.
+  # sops.defaultSopsFile = ./secrets.yaml;
+  # sops.secrets.example = { }; # root only
+}

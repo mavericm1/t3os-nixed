@@ -1,0 +1,11 @@
+/result
+/result-*
+*.iso
+*.qcow2
+*.img
+*.key
+*.pem
+.env
+.direnv/
+__pycache__/
+*.pyc

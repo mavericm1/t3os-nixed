@@ -316,6 +316,12 @@ class Fleet(unittest.TestCase):
             output("git", "--git-dir", self.remote, "rev-parse", "main"), self.base
         )
         if REAL_NIX:
+            # A preview must be a complete buildable system in fleet CI.
+            system = fleet_review.inventory(".")["atlas"]
+            self.assertTrue(system["output"].startswith("/nix/store/"))
+            self.assertEqual(
+                system["review"]["mounts"], ["/", "/boot", "/home", "/var/lib/t3"]
+            )
             data = json.loads(
                 output(
                     "nix",

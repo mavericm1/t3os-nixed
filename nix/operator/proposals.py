@@ -185,20 +185,26 @@ def check(*, allow_empty=False):
         "--option",
         "allow-import-from-derivation",
         "false",
+        "--option",
+        "accept-flake-config",
+        "false",
     ]
     run("nix", "flake", "check", "--no-build", "--all-systems", *flags, env=env)
-    hosts = json.loads(
+    # Flake shape checks can leave invalid NixOS options unevaluated. Force
+    # the same system outputs that fleet CI compares, without building them.
+    systems = json.loads(
         output(
             "nix",
             "eval",
             "--json",
             ".#nixosConfigurations",
             "--apply",
-            "builtins.attrNames",
+            "builtins.mapAttrs (_: host: host.config.system.build.toplevel.outPath)",
             *flags,
             env=env,
         )
     )
+    hosts = list(systems)
     if not hosts and not allow_empty:
         raise ValueError("No fleet machines found in this flake.")
     print("Evaluated hosts:", ", ".join(hosts) or "(empty fleet)")

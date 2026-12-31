@@ -108,7 +108,7 @@ assert lib.assertMsg valid "Invalid installer enrollment data for ${name}.";
       lib.nameValuePair p.mount {
         device = hw.mounts.${p.mount};
         fsType = p.fs;
-        options = lib.optional (p.mount == "/boot") "umask=0077";
+        options = lib.mkIf (p.fs == "vfat") [ "umask=0077" ];
       }
     ) layout
   );

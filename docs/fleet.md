@@ -302,9 +302,13 @@ The agent account reads `/etc/t3os/fleet.json`, falling back to the
 installer's `/etc/t3os/enroll-repository` before first deployment.
 A portable user can supply
 `~/.config/t3os/fleet.json` with `{"repository":"example-org/my-fleet","baseBranch":"main"}`
-and authenticate `gh`. The local helper checks the remote, branch ancestry,
-committed paths, clean tree and evaluated inventory. It pushes the checked
-commit to a proposal branch. It never approves, merges or deploys.
+and authenticate `gh`.
+
+`t3os-fleet check` evaluates each host's complete NixOS system output without
+building it. This catches invalid options, including mount settings, before
+the PR is opened. The submit helper repeats that check and verifies the
+remote, branch ancestry, committed paths and clean tree. It pushes the
+checked commit to a proposal branch. It never approves, merges or deploys.
 
 ## Deploy one reviewed host
 

@@ -508,7 +508,10 @@ def verify(
                 inherit (c.t3os) adminUser;
                 inherit (c.t3os.graphics) xeDeviceIds;
                 inherit (c.services.tailscale) enable extraSetFlags;
-                mounts = builtins.mapAttrs (_: v: v.device) c.fileSystems;
+                mounts = builtins.mapAttrs (_: v: {
+                    inherit (v) device fsType;
+                    hasOptions = v.options != [];
+                }) c.fileSystems;
                 luks = builtins.mapAttrs (_: v: v.device) c.boot.initrd.luks.devices;
                 kernel = c.boot.kernelModules;
                 initrd = c.boot.initrd.availableKernelModules;

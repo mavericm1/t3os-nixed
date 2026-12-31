@@ -6,6 +6,7 @@
 }:
 let
   name = config.t3os.adminUser;
+  ids = import ../account-ids.nix;
   packages = [
     (pkgs.callPackage ../operator { })
     (import ../management.nix { inherit pkgs; }).manage
@@ -24,8 +25,12 @@ in
     # The offline system is built before the login is known. The installer
     # creates it locally, then the host record declares it on the next rebuild.
     environment.systemPackages = lib.mkIf (name == null) packages;
-    users.users = lib.optionalAttrs (name != null) {
+    users.users = {
+      ${config.t3os.user}.uid = ids.agent;
+    }
+    // lib.optionalAttrs (name != null) {
       ${name} = {
+        uid = ids.admin;
         isNormalUser = true;
         extraGroups = [ "wheel" ];
         inherit packages;

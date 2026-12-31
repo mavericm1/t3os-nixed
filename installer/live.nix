@@ -35,6 +35,7 @@ let
   manifest = pkgs.writeText "t3os-installer.json" (
     builtins.toJSON {
       inherit systems layout reservedUsers;
+      adminUid = (import ../nix/account-ids.nix).admin;
       definitions = {
         plain = definitions false;
         encrypted = definitions true;

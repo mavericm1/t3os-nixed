@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "New version from main, e.g. v0.1.0-alpha.2"
+        description: "New version from main, e.g. v0.1.0-alpha.3"
         required: true
         type: string
 
@@ -128,6 +128,9 @@ jobs:
           run **sudo t3os-install** on the live console. Choose a writable, unmounted
           disk of at least 60 GB. **Confirmation erases the entire selected disk,
           including existing partitions.** LUKS2 is optional.
+
+          New installs assign UID 1000 to your chosen administrator and UID 1001
+          to the unprivileged agent. Existing accounts are not renumbered.
 
           VirtIO SCSI disks such as drive-scsi0 are supported with hotplug enabled.
           To keep an older private ISO's settings on this installer, run

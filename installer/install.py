@@ -317,13 +317,15 @@ def join_tailnet(name):
         )
 
 
-def create_admin(username):
+def create_admin(username, uid):
     # Use the target's shadow tools. Pass the name as a separate argument.
     enter = ["nixos-enter", "--root", ROOT, "--"]
     bin_dir = "/nix/var/nix/profiles/system/sw/bin"
     run(
         *enter,
         f"{bin_dir}/useradd",
+        "--uid",
+        str(uid),
         "-m",
         "-d",
         f"/home/{username}",
@@ -392,9 +394,6 @@ def personalize(name, username, key, repository, tailscale, tokens):
     if tokens:
         github_access.seal(ROOT, tokens)
     run("nix", "flake", "lock", "--offline", str(config), "--quiet")
-    create_admin(username)
-    if tailscale:
-        join_tailnet(name)
     return (
         "Compare the SSH host fingerprint before enrolling this machine:\n"
         + output("ssh-keygen", "-lf", ssh_key.with_suffix(".pub")).split()[1]
@@ -575,6 +574,9 @@ def install(manifest):
         del password
         install_system(target)
         fingerprints = personalize(name, username, key, repository, tailscale, tokens)
+        create_admin(username, manifest["adminUid"])
+        if tailscale:
+            join_tailnet(name)
     message = f"{fingerprints}\n\nInstalled {name}. Remove the USB and reboot.\nConnect with ssh {username}@{name}.local\nRun t3os-manage for host settings."
     if repository:
         message += f"\nPreview enrollment in {repository} with t3os-fleet enroll.\nRun t3os-fleet enroll --publish to open a PR."

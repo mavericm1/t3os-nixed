@@ -34,7 +34,8 @@ nix run .#test-iso -- --stream
   confirms the install and verifies that the used disk appears for reinstall.
   The second boot omits live media and restricts networking
   to local SSH forwarding. The test compares the console host key to SSH,
-  checks that the chosen username matches the fleet record, verifies sudo
+  checks that the chosen username, administrator UID 1000 and agent UID 1001
+  match the fleet record and on-disk ownership, verifies sudo
   with the supplied password and checks agent isolation, frozen instructions,
   writable project state, direct and offline Nix commands, disk layout,
   local flake evaluation, Tailscale selection, Sunshine startup and shutdown,
@@ -60,7 +61,7 @@ nix run .#test-iso -- --stream
 ## Publish a generic ISO
 
 Run [Release live ISO](../.github/workflows/release.yml) from the Actions tab
-on `main` with an unused version such as `v0.1.0-alpha.2`. Alternatively,
+on `main` with an unused version such as `v0.1.0-alpha.3`. Alternatively,
 push a reviewed `vMAJOR.MINOR.PATCH` tag. A suffix such as `-rc.1` marks
 the release as a prerelease. The manual run creates the tag only at
 publication. A regular push to `main` leaves releases unchanged.

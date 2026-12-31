@@ -58,9 +58,10 @@ Windows users can use a Linux distribution under WSL2. Native Windows and
 Intel macOS are outside this flake's supported platforms. Building the ISO
 requires an x86-64 Linux builder.
 
-The installer records your chosen username in the fleet configuration.
-The administrator uses password-protected sudo. The separate `agent` account
-can run project tools, T3 Code and a shared desktop without sudo.
+New appliance installs give your chosen administrator **UID 1000** and
+password-protected sudo. The separate `agent` account uses **UID 1001** and
+can run project tools, T3 Code and a shared desktop without sudo. The fleet
+configuration keeps these IDs on rebuilds.
 
 ## Share a desktop or app
 

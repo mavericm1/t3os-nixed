@@ -138,9 +138,12 @@ def prepare_used_disk(console):
         'test "$(lsblk -dno SERIAL /dev/sda)" = drive-scsi0 && '
         "printf 'label: gpt\\nsize=128M, name=t3os-root\\n' | sudo sfdisk --quiet /dev/sda && "
         "sudo udevadm settle && sudo mkfs.ext4 -q -L PREVIOUS /dev/sda1 && "
-        "sudo mount /dev/sda1 /mnt && sudo t3os-install --console"
+        "sudo mount -t ext4 /dev/sda1 /mnt && sudo t3os-install --console"
     )
-    console.expect_exact("mounted or active swap")
+    if console.expect_exact(["mounted or active swap", "]$"]):
+        raise RuntimeError(
+            f"Could not test the mounted SCSI disk: {console.before[-900:]}"
+        )
     console.expect_exact("no eligible disk.")
     console.expect_exact("]$")
     console.sendline(
@@ -395,6 +398,8 @@ def verify(
             "agent",
             """
             test "$(hostname)" = atlas
+            test "$(id -u)" = 1001
+            test "$(stat -c %u /var/lib/t3)" = 1001
             test "$(readlink -f ~/.t3)" = /var/lib/t3
             test "$(findmnt -n -o FSTYPE /var/lib/t3)" = xfs
             test "$(findmnt -n -o FSTYPE /home)" = xfs
@@ -423,6 +428,9 @@ def verify(
             username,
             """
             test "$(id -un)" = "$(nix eval --offline --raw /etc/nixos#nixosConfigurations.atlas.config.t3os.adminUser)"
+            test "$(id -u)" = 1000
+            test "$(stat -c %u "$HOME")" = 1000
+            test "$(nix eval --offline --json /etc/nixos#nixosConfigurations.atlas.config --apply 'c: [ c.users.users.${c.t3os.adminUser}.uid c.users.users.${c.t3os.user}.uid ]')" = '[1000,1001]'
             test "$HOME" = "/home/$(id -un)" && test -w "$HOME"
             id -nG | grep -qw wheel
             if getent passwd operator; then exit 1; fi
@@ -444,6 +452,10 @@ def verify(
                 username,
                 "if systemctl is-enabled --quiet tailscaled.service; then exit 1; fi",
             )
+        print(
+            "Administrator UID 1000 and agent UID 1001 match ownership and fleet policy",
+            flush=True,
+        )
         if passphrase:
             ssh(
                 username,

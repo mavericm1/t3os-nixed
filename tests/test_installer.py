@@ -32,6 +32,19 @@ def disk(**overrides):
 
 
 class Installer(unittest.TestCase):
+    def test_admin_assignment_is_explicit_and_unique(self):
+        with (
+            patch.object(install, "run") as command,
+            patch.object(subprocess, "run", return_value=Mock(returncode=0)),
+            redirect_stdout(StringIO()),
+        ):
+            install.create_admin("mira", 1000)
+        args = command.call_args.args
+        self.assertEqual(args[args.index("--uid") + 1], "1000")
+        self.assertNotIn("--non-unique", args)
+        self.assertNotIn("-o", args)
+        self.assertEqual(args[-1], "mira")
+
     def test_required_username_retries_invalid_and_reserved_names(self):
         invalid = [
             "",

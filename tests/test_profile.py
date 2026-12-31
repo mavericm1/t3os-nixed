@@ -138,6 +138,8 @@ class Profiles(unittest.TestCase):
     def test_profile_cannot_supply_disk_choices_or_plaintext_secrets(self):
         for value in (
             {"disk": "/dev/vda"},
+            {"adminUid": 0},
+            {"uid": 1001},
             {"confirm": True},
             {"password": "x"},
             {"script": "x"},

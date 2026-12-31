@@ -98,6 +98,15 @@ role modules outside that directory, for example `roles/builder.nix`.
 Import a role in the relevant host's `imports` list or use `common.nix`
 for the whole fleet. Retain the original `system.stateVersion` when updating.
 
+### Account ownership
+
+Starting with `v0.1.0-alpha.3`, fresh appliance installs assign UID 1000 to
+`t3os.adminUser` and UID 1001 to the separate agent. Fleet configurations
+declare the same IDs. The standalone host module leaves UID allocation to
+the host. An update does not migrate older accounts or change the ownership
+of their files. Check `id -u` and `id -u agent` before moving files or
+sharing storage between machines installed with different versions.
+
 ## Protect the repository before granting agent access
 
 * Require PRs, human review, stale-review dismissal and the evaluation check

@@ -22,8 +22,8 @@ fingerprint and choose whether to add another key. Never paste a private key.
 
 The **base ISO supplies the installer**. Changing the management tool alone
 leaves the installer on previously written media unchanged. To pick up the
-VirtIO SCSI and disk selection fixes, use a generic image from
-`v0.1.0-alpha.2` or later, or leave the base field blank for a fresh build.
+VirtIO SCSI fixes and the new administrator UID 1000, use a generic image
+from `v0.1.0-alpha.3` or later, or leave the base field blank for a fresh build.
 
 Choose **ISO → Refresh**, select your existing private ISO, then choose the
 new generic base and a new output filename. Only the install profile is

@@ -30,11 +30,11 @@ Download**. Choose a tag from [Releases](https://github.com/mavericm1/t3os-nixed
 You can also use the following command in a new directory.
 
 ```sh
-nix run github:mavericm1/t3os-nixed/v0.1.0-alpha.2#download-iso -- v0.1.0-alpha.2
+nix run github:mavericm1/t3os-nixed/v0.1.0-alpha.3#download-iso -- v0.1.0-alpha.3
 ```
 
 Without Nix, download `download-iso.py` from the same release, inspect it
-and run `python3 download-iso.py v0.1.0-alpha.2` with Python 3.8 or newer.
+and run `python3 download-iso.py v0.1.0-alpha.3` with Python 3.8 or newer.
 On Windows use `py -3` in place of `python3`. Substitute the release tag
 you want. The helper streams the numbered parts into a single file and
 checks both the individual hashes and the complete ISO against `SHA256SUMS`.
@@ -72,6 +72,12 @@ as a virtual CD-ROM. A 64 GiB VirtIO SCSI disk works. A disk such as
 The installer accepts either hotplug setting. To inspect the disk from
 the live console, run `lsblk -o PATH,SIZE,MODEL,SERIAL,TRAN,RM,RO,HOTPLUG,MOUNTPOINTS`.
 
+If the VM enters network boot or the UEFI shell after installation, eject
+the ISO and check the disk's boot order. The firmware needs its own driver
+for the disk controller. Our QEMU tests booted directly from VirtIO SCSI
+on both Q35 and i440FX. The same OVMF build skipped emulated LSI, MegaRAID
+and VMware PVSCSI disks at boot.
+
 The older `removable, hotplug, read-only or unsupported transport` message
 combined several checks. If you see it, boot the updated image. For a
 private ISO, [refresh the existing profile](custom-iso.md#update-an-existing-private-iso)
@@ -90,6 +96,7 @@ missing transport value.
    model, capacity and serial. For line prompts use `sudo t3os-install --console`
    and type the **whole** device path. A protected USB asks for its own passphrase.
 4. Enter a unique lowercase hostname and choose your login username.
+   The administrator gets UID 1000 and `agent` gets UID 1001.
    Start with a lowercase letter and use up to 31 lowercase letters, digits,
    hyphens or underscores. Generic media has no default. Reserved names
    including `root` and `agent` prompt you to try again. Enter your public

@@ -54,7 +54,7 @@ def download(base):
 
 def fetch(tag, repo="mavericm1/t3os-nixed"):
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?", tag):
-        raise ValueError("provide a release tag such as v0.1.0-alpha.2")
+        raise ValueError("provide a release tag such as v0.1.0-alpha.3")
     if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repo):
         raise ValueError("expected a GitHub OWNER/REPO")
     download(f"https://github.com/{repo}/releases/download/{tag}")
@@ -62,7 +62,7 @@ def fetch(tag, repo="mavericm1/t3os-nixed"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tag", help="release tag, e.g. v0.1.0-alpha.2")
+    parser.add_argument("tag", help="release tag, e.g. v0.1.0-alpha.3")
     parser.add_argument(
         "--repo", default="mavericm1/t3os-nixed", help="GitHub OWNER/REPO"
     )

@@ -1,6 +1,38 @@
+show_fleet_usage() {
+  cat <<'HELP'
+Create a new local Git checkout for a private NixOS fleet.
+
+  t3os-init-fleet NEW_DIRECTORY FLEET_REPO [T3OS_INPUT]
+
+  NEW_DIRECTORY  New local folder to create. Its parent must exist.
+                 ../my-fleet creates a sibling of your current directory.
+
+  FLEET_REPO     Your private GitHub repository URL or OWNER/REPO.
+                 This becomes the Git origin and the destination for fleet PRs.
+
+  T3OS_INPUT     Optional OS source in the form github:OWNER/REPO[/REF].
+                 Use github:mavericm1/t3os-nixed to pin the public OS in
+                 flake.lock. Omit this argument to copy the source locally.
+
+From the T3OS Nixed checkout, replace the example GitHub URL with yours.
+The -- separates the Nix command from the initializer arguments.
+
+  nix run .#init-fleet -- ../my-fleet \
+    https://github.com/example-org/my-fleet github:mavericm1/t3os-nixed
+
+The initializer stages and checks the files locally. Create the private
+GitHub repository separately, then review, commit and push when ready.
+HELP
+}
+
+if (( $# == 1 )) && [[ $1 == --help || $1 == -h ]]; then
+  show_fleet_usage
+  exit 0
+fi
+
 if (( $# < 2 || $# > 3 )) ||
    { (( $# == 3 )) && ! [[ $3 =~ ^github:[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_./-]+)?$ ]]; }; then
-  echo "Usage: t3os-init-fleet NEW_DIRECTORY GITHUB_REPO_URL [github:OWNER/T3OS-NIXED[/REF]]" >&2
+  show_fleet_usage >&2
   exit 2
 fi
 repository=$(python3 -I "$source/nix/operator/github_repo.py" "$2")

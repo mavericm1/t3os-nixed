@@ -47,7 +47,7 @@ nix shell github:mavericm1/t3os-nixed#portable
 | Try the tools without a persistent installation | `nix shell .#portable` |
 | Inspect the profile | `nix run .# -- doctor` and `nix run .# -- guide` |
 | Enter a dev shell | `nix develop` |
-| Generate a private fleet repository locally | `nix run .#init-fleet -- ../my-fleet https://github.com/example-org/my-fleet github:mavericm1/t3os-nixed` |
+| [Create a private fleet and understand the arguments](docs/fleet.md#what-the-initializer-arguments-mean) | `nix run .#init-fleet -- ../my-fleet https://github.com/example-org/my-fleet github:mavericm1/t3os-nixed` |
 | Build the live USB image | `nix build .#iso --out-link result-iso` |
 | Launch the Moonlight client | `nix run .#moonlight` |
 | Test an encrypted offline install in a disposable UEFI VM | `nix run .#test-iso -- --personalized --scsi --tailscale` |

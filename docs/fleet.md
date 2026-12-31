@@ -22,17 +22,45 @@ Fleet creation, configuration, enrollment, updates and ISO customization
 accept the repository's HTTPS URL, its SSH clone address or `OWNER/REPO`.
 Use the repository root without credentials, branch names or file paths.
 Fleet records store `OWNER/REPO` and Git uses an HTTPS remote.
-To create the fleet from the command line, use either form below.
+
+### What the initializer arguments mean
+
+From this OS checkout, run the following command with your private
+repository URL in place of `https://github.com/example-org/my-fleet`.
 
 ```sh
-# Track the published distribution with a reviewed lockfile.
-nix run github:mavericm1/t3os-nixed#init-fleet -- ../my-fleet https://github.com/example-org/my-fleet github:mavericm1/t3os-nixed
-
-# Alternatively, include a source snapshot from a local OS checkout.
-nix run .#init-fleet -- ../my-fleet example-org/my-fleet
+nix run .#init-fleet -- \
+  ../my-fleet \
+  https://github.com/example-org/my-fleet \
+  github:mavericm1/t3os-nixed
 ```
 
-The helper requires a new local directory. It creates the `main` branch,
+| Part | What it does |
+| --- | --- |
+| `nix run .#init-fleet` | `.` selects the flake in the current directory. `#init-fleet` selects its fleet initializer. |
+| `--` | Ends the Nix options. The initializer receives the arguments that follow, in order. |
+| `../my-fleet` | **Local directory to create.** From `~/Code/t3os-nixed` this creates `~/Code/my-fleet`. Choose an unused path with an existing parent. |
+| `https://github.com/example-org/my-fleet` | **Your private fleet.** Use the URL or `example-org/my-fleet`. This sets Git's `origin` and the destination for enrollment and configuration PRs. |
+| `github:mavericm1/t3os-nixed` | **Optional OS source.** Keep this to use the published OS. The fleet's `flake.lock` pins the revision until you [update it](updates.md). Use `github:OWNER/REPO/REF` to select a particular branch or tag. |
+
+The local directory and private GitHub repository can have different names.
+If you omit the final argument, the initializer copies its OS source into
+`my-fleet/t3os-nixed/`. This is useful for a self-contained fleet checkout.
+
+Without a local OS checkout, run the initializer from GitHub. The first
+flake reference selects the tool to run now. The last one selects the OS
+your fleet will use.
+
+```sh
+nix run github:mavericm1/t3os-nixed#init-fleet -- \
+  ../my-fleet https://github.com/example-org/my-fleet github:mavericm1/t3os-nixed
+```
+
+Use `nix run .#init-fleet -- --help` in the OS checkout for a quick reference.
+
+### Review and publish your fleet
+
+The helper creates the `main` branch,
 sets the HTTPS origin, writes shared policy, generates the lock and stages
 the files. It performs no GitHub write. Review the staged content, especially
 the registry of maintainers and repository settings you choose to add.

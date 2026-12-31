@@ -6,11 +6,20 @@ source. Treat the lockfile as a reviewed change to code that runs on every host.
 
 ## Operator quick reference
 
-Run from the fleet root. Replace `OWNER/REPO` with the fleet repository.
+Run from the fleet root. Replace `OWNER/REPO` with the fleet repository
+and `mira` with the username chosen at install time.
 Use `--publish` on `enroll` or `update` only after reviewing a preview.
 
+For the menu, run `t3os-manage` on the host as your administrator
+or `nix run github:mavericm1/t3os-nixed#manage` on a workstation.
+**Fleet → Configure** reads the selected host's effective settings and
+previews a PR for `hosts/<name>/preferences.json`. The changes can cover
+Tailscale, T3 Code, Sunshine, display size, automatic startup and trusted
+network interfaces. Use `lib.mkDefault` for shared values a host may
+override. **Reset** removes that host's preferences after review.
+
 ```sh
-nix run .#fleet -- enroll OWNER/REPO atlas
+nix run .#fleet -- enroll OWNER/REPO atlas --user mira
 nix run .#fleet -- check
 nix run .#fleet -- secrets init
 nix run .#fleet -- secrets edit atlas
@@ -30,14 +39,16 @@ paths wherever supported. No deployment secrets belong in PR CI.
 After merging, adopt one machine at a time from a clean reviewed checkout.
 
 ```sh
+admin=$(nix eval --raw .#nixosConfigurations.atlas.config.t3os.adminUser)
 nixos-rebuild boot --flake .#atlas \
-  --build-host operator@atlas.local --target-host operator@atlas.local \
+  --build-host "$admin@atlas.local" --target-host "$admin@atlas.local" \
   --sudo --ask-sudo-password
-ssh -t operator@atlas.local sudo systemctl reboot
+ssh -t "$admin@atlas.local" sudo systemctl reboot
 ```
 
 Use `boot` for the first transition from partition labels to disk UUIDs.
-Verify the new generation before continuing with other machines.
+Verify the new generation before continuing with other machines. If you chose
+LUKS2 during installation, arrange console access to unlock each reboot.
 
 ## Agent proposals
 

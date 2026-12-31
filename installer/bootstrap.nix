@@ -1,6 +1,11 @@
-# This generation works offline on every supported target. The next rebuild uses
-# the actual hardware, UUIDs, hostname and public key from the machine record.
-{ lib, ... }:
+# The first generation uses GPT labels. The installer captures the actual
+# devices, including LUKS UUIDs, in the machine's hardware configuration.
+{ lib, encrypted, ... }:
+let
+  layout = import ./layout.nix;
+  protect = p: encrypted && p.mount != "/boot";
+  partition = p: "/dev/disk/by-partlabel/${p.label}";
+in
 {
   imports = [
     ../nix/modules/appliance.nix
@@ -21,18 +26,23 @@
     "virtio_scsi"
     "ata_piix"
   ];
+  boot.initrd.luks.devices = builtins.listToAttrs (
+    map (p: lib.nameValuePair p.label { device = partition p; }) (builtins.filter protect layout)
+  );
   fileSystems = builtins.listToAttrs (
     map (
       p:
       lib.nameValuePair p.mount {
-        device = "/dev/disk/by-partlabel/${p.label}";
+        device = if protect p then "/dev/mapper/${p.label}" else partition p;
         fsType = p.fs;
         options = lib.mkIf (p.fs == "vfat") [ "umask=0077" ];
       }
-    ) (import ./layout.nix)
+    ) layout
   );
 
-  # The installer writes /etc/hostname and the public keys on the target.
+  # The installer creates the login and writes /etc/hostname and the public keys.
+  t3os.adminUser = null;
+  users.mutableUsers = true;
   networking.hostName = "";
   services.openssh.authorizedKeysFiles = [ "/etc/t3os/first-boot/%u" ];
 }

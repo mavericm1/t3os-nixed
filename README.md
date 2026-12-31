@@ -12,7 +12,28 @@ reviewed fleet PR. The agent account has no sudo access.
 
 ## Pick a starting point
 
-Try the published flake without cloning the repository.
+Open the terminal menu from a workstation with Nix. No checkout is required.
+
+```sh
+nix run github:mavericm1/t3os-nixed#manage
+```
+
+* **ISO → Download** fetches and verifies a [release](https://github.com/mavericm1/t3os-nixed/releases).
+  **Build** compiles the generic live image. **Customize** prepares a
+  [private installer](docs/custom-iso.md) with your SSH public keys, fleet,
+  login, Tailscale and encryption choices, and optional GitHub access.
+* Boot the assembled ISO and run `sudo t3os-install` for the guided install.
+  **Installation repartitions the entire confirmed disk.** It requires
+  x86-64 UEFI and a blank internal disk of at least 60 GB. Optional LUKS2
+  requires a console unlock before SSH works on each boot. See the
+  [USB guide](docs/installer.md) before flashing.
+* On the installed machine, run `t3os-manage` as your chosen administrator.
+  Use **Host** for network settings, GitHub access and T3 Code updates,
+  **Share** for [Sunshine and Moonlight](docs/streaming.md), and **Enroll**
+  or **Fleet** for [reviewed changes](docs/fleet.md). Add `--console` to
+  either menu command for line-based prompts.
+
+For just the portable tools, run either of these commands.
 
 ```sh
 nix run github:mavericm1/t3os-nixed -- doctor
@@ -26,7 +47,8 @@ nix shell github:mavericm1/t3os-nixed#portable
 | Enter a dev shell | `nix develop` |
 | Generate a private fleet repository locally | `nix run .#init-fleet -- ../my-fleet example-org/my-fleet github:mavericm1/t3os-nixed` |
 | Build the live USB image | `nix build .#iso --out-link result-iso` |
-| Test an offline install in a disposable UEFI VM | `nix run .#test-iso -- --tailscale` |
+| Launch the Moonlight client | `nix run .#moonlight` |
+| Test an encrypted offline install in a disposable UEFI VM | `nix run .#test-iso -- --personalized --tailscale` |
 
 Use a recent [Nix with flakes and nix-command enabled](https://nix.dev/manual/nix/stable/command-ref/new-cli/nix3-flake).
 The portable outputs target x86-64 and ARM64 Linux and Apple Silicon macOS.
@@ -34,10 +56,26 @@ Windows users can use a Linux distribution under WSL2. Native Windows and
 Intel macOS are outside this flake's supported platforms. Building the ISO
 requires an x86-64 Linux builder.
 
-The installer supports UEFI and a blank internal disk of at least 60 GB.
-**Installation repartitions the entire confirmed disk and leaves it
-unencrypted.** Booting the image does not start an installation. Read the
-[USB guide](docs/installer.md) before writing anything.
+The installer records your chosen username in the fleet configuration.
+The administrator uses password-protected sudo. The separate `agent` account
+can run project tools, T3 Code and a shared desktop without sudo.
+
+## Share a desktop or app
+
+Choose **Share → Start** on the host and follow the **Pair** instructions.
+Sunshine starts a dedicated virtual desktop for `agent`. Moonlight offers
+Desktop, Terminal, Chromium and, when enabled, T3 Code. They share that
+session and the agent's privileges. Pair only trusted clients. Streaming
+starts on demand and the firewall allows it on `tailscale0` by default.
+
+On the receiving computer, launch [Moonlight](https://moonlight-stream.org/)
+or use the flake.
+
+```sh
+nix run github:mavericm1/t3os-nixed#moonlight
+```
+
+See [pairing, LAN access and custom apps](docs/streaming.md).
 
 ## Use this repository as a flake input
 
@@ -62,8 +100,8 @@ and include the distribution in that directory.
 ```
 
 Each host module supplies its hardware, boot loader, filesystems, initial
-`system.stateVersion` and operator SSH public key. The installer generates
-these files. The [fleet starter](templates/fleet/flake.nix) discovers host
+`system.stateVersion`, `t3os.adminUser` and the SSH public key for that login.
+The installer generates these files. The [fleet starter](templates/fleet/flake.nix) discovers host
 directories automatically.
 
 | Output | What it changes |
@@ -71,7 +109,7 @@ directories automatically.
 | `packages.<system>.portable` | Commands on PATH. `nix profile add .#portable` makes the profile persistent for the current user. |
 | `homeModules.default` | Import in Home Manager and enable `programs.t3os.enable` to add the tools and a guide in `$XDG_CONFIG_HOME/t3os`. |
 | `nixosModules.default` | Import into an existing Linux host and set `t3os.enable = true` to create a dedicated account, managed instructions and a loopback T3 Code service. |
-| `nixosModules.appliance` | Enables that module and adds the operator account, SSH policy, network, firewall, workstation tools and power settings. |
+| `nixosModules.appliance` | Set `t3os.adminUser` to the human login. Adds that account, the agent module, SSH policy, network, firewall, workstation tools, management menu and on-demand streaming. |
 | `lib.mkFleet` | Composes the appliance and sops-nix with the inventory and shared modules. |
 | `nixosModules.sops` | Exposes the same sops-nix module for an independently managed NixOS host. |
 
@@ -127,7 +165,7 @@ and how to avoid interrupting sessions.
 
 ## Operating the fleet
 
-1. [Build and install](docs/installer.md) from a reusable, credential-free USB.
+1. [Download or build](docs/installer.md) a reusable, credential-free USB, or [personalize a private copy](docs/custom-iso.md).
 2. [Create a fleet and enroll the host](docs/fleet.md) with a review PR.
 3. [Add secrets](docs/secrets.md) using per-machine age identities and SOPS.
 4. [Review and deploy](docs/fleet.md#deploy-one-reviewed-host) a single machine before rolling out further.

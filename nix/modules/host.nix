@@ -69,7 +69,6 @@ in
       {
         assertion =
           cfg.user != "root"
-          && cfg.user != "operator"
           && !(builtins.elem "wheel" agent.extraGroups)
           && agent.group != "wheel"
           && !(builtins.elem cfg.user config.users.groups.wheel.members)

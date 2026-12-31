@@ -16,16 +16,21 @@ builtins.mapAttrs (
         networking.hostName = name;
         nixpkgs.hostPlatform = nixpkgs.lib.mkOptionDefault "x86_64-linux";
       }
-      ({ config, ... }: {
-        assertions = [
-          {
-            assertion =
-              config.users.users.operator.openssh.authorizedKeys.keys != [ ]
-              || config.users.users.operator.openssh.authorizedKeys.keyFiles != [ ];
-            message = "Fleet host ${name} requires at least one SSH public key for operator.";
-          }
-        ];
-      })
+      (
+        { config, ... }:
+        let
+          admin = config.t3os.adminUser;
+          authorized = config.users.users.${admin}.openssh.authorizedKeys;
+        in
+        {
+          assertions = [
+            {
+              assertion = admin != null && (authorized.keys != [ ] || authorized.keyFiles != [ ]);
+              message = "Fleet host ${name} requires t3os.adminUser and an SSH public key for that user.";
+            }
+          ];
+        }
+      )
     ]
     ++ common
     ++ [ host ];

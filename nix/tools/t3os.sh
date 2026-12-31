@@ -25,6 +25,14 @@ case ${1:-help} in
     ;;
   install-t3) shift; exec "$install_t3" install "$@" ;;
   update-t3) shift; exec "$install_t3" update "$@" ;;
+  desktop)
+    shift
+    if ! command -v t3os-desktop >/dev/null; then
+      echo "The shared desktop requires the T3OS Nixed streaming module." >&2
+      exit 1
+    fi
+    exec t3os-desktop "$@"
+    ;;
   screen)
     shift
     command_prefix=()
@@ -48,6 +56,7 @@ case ${1:-help} in
     echo 't3os guide     Read the agent workflow'
     echo 't3os doctor    Check the tools on PATH'
     echo 't3os screen [--share] COMMAND [ARG...]    Private Linux display with optional SSH viewing'
+    echo 't3os desktop COMMAND [ARG...]    Launch on the active Sunshine desktop'
     ;;
   *) echo "Unknown command $1. Run t3os --help." >&2; exit 2 ;;
 esac

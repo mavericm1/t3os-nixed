@@ -14,7 +14,8 @@ authentication and recovery responsibilities. It is optional here.
 ## First secret
 
 On a trusted operator workstation, in the private fleet checkout and on a
-review branch, run the following after enrollment.
+review branch, choose **Fleet → Secrets** in `t3os-manage` or run the
+following after enrollment.
 
 ```sh
 nix run .#fleet -- secrets init
@@ -56,6 +57,32 @@ Git, the ISO or the [Nix store](https://nix.dev/manual/nix/stable/store/secrets)
 Use a runtime file path or systemd credentials. Avoid expressions such as
 `builtins.readFile /run/secrets/example`.
 
+## Local GitHub access
+
+You can [prepare a private installer](custom-iso.md) or sign in as the
+administrator and choose **Host → GitHub → Configure** in `t3os-manage`.
+This accepts separate enrollment and agent tokens, or one token shared by
+both roles. For the command line, use `sudo t3os-github configure`.
+
+* The installer generates `/var/lib/sops-nix/key.txt` on the target.
+  The local GitHub setup encrypts the tokens with SOPS for that identity
+  in `/var/lib/t3os/github.sops.json`. This file stays outside the fleet.
+  Use LUKS2 to protect the disk containing both the identity and ciphertext.
+* At boot, `t3os-github.service` creates two mode `0400` files under
+  `/run/t3os-github`. The administrator owns `enrollment`. The local
+  enrollment helper uses it for the fleet named in the installer. Remote
+  enrollment, administrator settings and update PRs use your normal
+  GitHub CLI login. Choose **Host → GitHub → Login** if needed.
+* The agent owns `agent`. Its `gh` wrapper and HTTPS Git helper can use
+  this token for repositories authorized by GitHub. The agent fleet tool
+  also uses it unless a dedicated proposal credential is configured below.
+  A shared token grants every agent process all the same GitHub permissions
+  as the enrollment token. Use separate identities for enforceable roles.
+* Choose **Configure** to rotate both files or **Remove** to clear them
+  locally. The command-line removal is `sudo t3os-github clear`. Revoke
+  replaced credentials on GitHub. Copies of the installation media and
+  active processes can still hold the old values.
+
 ## Proposal credential
 
 Prefer an independent, narrowly scoped GitHub identity per host. Set up
@@ -76,7 +103,8 @@ t3os.fleet.tokenFile = config.sops.secrets.fleet_github_token.path;
 
 The helper supplies that credential to GitHub transport and the GitHub CLI
 only when needed. It never embeds the value in the repository URL or Nix
-configuration. Operator enrollment uses the operator's own GitHub login.
+configuration. This setting takes precedence over the local agent token
+for fleet proposals. It does not change the agent's general `gh` login.
 
 ## Rotation and recovery
 

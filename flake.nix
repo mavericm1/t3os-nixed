@@ -16,8 +16,9 @@
     }:
     let
       bootstrap =
-        withTailscale:
+        encrypted: withTailscale:
         nixpkgs.lib.nixosSystem {
+          specialArgs = { inherit encrypted; };
           modules = [
             ./installer/bootstrap.nix
             {
@@ -60,19 +61,14 @@
         {
           default = tools.portable;
           inherit (tools) portable;
-          fleet = pkgs.callPackage ./nix/operator { };
-          init-fleet = pkgs.writeShellApplication {
-            name = "t3os-init-fleet";
-            runtimeInputs = [
-              pkgs.git
-              pkgs.coreutils
-              pkgs.gnused
-            ];
-            text = ''
-              source=${import ./nix/source.nix pkgs.lib}
-              ${builtins.readFile ./nix/init-fleet.sh}
-            '';
-          };
+          moonlight = pkgs.moonlight-qt;
+          inherit (import ./nix/management.nix { inherit pkgs; })
+            manage
+            fleet
+            init-fleet
+            custom-iso
+            download-iso
+            ;
           test-fleet = pkgs.writeShellApplication {
             name = "t3os-test-fleet";
             runtimeInputs = testTools pkgs ++ [ self.packages.${pkgs.stdenv.hostPlatform.system}.init-fleet ];
@@ -87,6 +83,7 @@
           test-iso = pkgs.writeShellApplication {
             name = "t3os-test-iso";
             runtimeInputs = [
+              self.packages.x86_64-linux.custom-iso
               pkgs.qemu_kvm
               pkgs.openssh
             ];
@@ -144,11 +141,15 @@
       };
 
       nixosConfigurations = {
-        bootstrap = bootstrap false;
+        bootstrap = bootstrap false false;
         live = nixpkgs.lib.nixosSystem {
           specialArgs = {
-            target = self.nixosConfigurations.bootstrap.config.system.build.toplevel;
-            tailnetTarget = (bootstrap true).config.system.build.toplevel;
+            targets = {
+              plain = self.nixosConfigurations.bootstrap.config;
+              plain-tailnet = (bootstrap false true).config;
+              encrypted = (bootstrap true false).config;
+              encrypted-tailnet = (bootstrap true true).config;
+            };
           };
           modules = [
             ./installer/live.nix

@@ -5,10 +5,20 @@ The OS flake supplies modules and trusted tools. Your fleet pins a version
 and owns the inventory, roles, network policy, encrypted secrets and review
 rules. GitHub is the review point. A merge does not contact any machine.
 
+## Use the management menu
+
+Run `nix run github:mavericm1/t3os-nixed#manage` on your workstation or
+`t3os-manage` as your administrator on an installed host. Use arrow keys
+and Enter to choose an item and Esc to go back. Add `--console` for numbered
+menus. The workstation menu includes **Enroll**, **Fleet** and **ISO**.
+The host adds **Host** for local settings and **Share** when streaming is
+enabled. Privileged actions ask for sudo individually.
+
 ## Create the private fleet
 
 Start with an empty private GitHub repository you control. Replace
-`example-org/my-fleet` with its name. Choose one of these commands.
+`example-org/my-fleet` with its name. Choose **Fleet → Create** to use the
+published flake or run one of these commands.
 
 ```sh
 # Track the published distribution with a reviewed lockfile.
@@ -39,10 +49,12 @@ common.nix                        shared operator policy
 hosts/atlas/default.nix           host policy and imports
 hosts/atlas/hardware-configuration.nix
 hosts/atlas/machine.nix           boot and storage policy
-hosts/atlas/operator.pub          public SSH access
+hosts/atlas/admin.pub             public SSH access
 hosts/atlas/age.pub               public host recipient
 hosts/atlas/secrets.yaml          optional SOPS ciphertext
+hosts/atlas/preferences.json      optional settings from the administrator
 operators.age                     optional public recovery recipients
+preferences.nix                   interpreter for administrator preferences
 settings.nix                      operator-owned interpreter for agent settings
 settings/fleet.json               fleet-wide settings proposed by agents
 settings/hosts/atlas.json         optional per-host overrides
@@ -90,23 +102,32 @@ with the operator and review changes locally.
 
 ## Enroll a machine
 
+Choose **Enroll** and enter the private fleet repository. Run the menu
+locally on the new machine or enter its hostname, username and address on
+your workstation. Review the preview, then confirm to open a PR. A
+[provisioned enrollment token](secrets.md#local-github-access) is used
+only for a local enrollment matching the repository chosen at install time.
+
 Prefer running from an operator workstation with a trusted clone of the
 fleet. Authenticate the GitHub CLI there, ensure the machine is reachable,
 and verify its SSH fingerprint against the installation console.
 
 ```sh
 gh auth login --hostname github.com --git-protocol https --web
-nix run .#fleet -- enroll example-org/my-fleet atlas
-nix run .#fleet -- enroll example-org/my-fleet atlas --publish
+nix run .#fleet -- enroll example-org/my-fleet atlas --user mira
+nix run .#fleet -- enroll example-org/my-fleet atlas --user mira --publish
 ```
 
-By default, the helper reads the record over SSH as `operator@atlas.local`.
+Use the login chosen during installation in place of `mira`. The helper
+connects to `atlas.local` and uses your SSH configuration or local username
+if you omit `--user`.
 Use `--address 192.0.2.10` or a tailnet hostname if discovery is unavailable.
 For a non-default branch, use `--base BRANCH` and set `t3os.fleet.baseBranch`
 in `common.nix`.
 
-Alternatively, run this as `operator` on the new machine after GitHub login.
-The repository comes from the installer prompt.
+Alternatively, use your own login on the new machine. If you did not
+provision GitHub access, first run `gh auth login`. The repository comes
+from the installer prompt.
 
 ```sh
 t3os-fleet enroll
@@ -117,14 +138,31 @@ Each invocation uses a fresh clone under `~/Code/fleet-changes`. The first
 is a preview. The second re-reads the machine and opens the enrollment PR
 with [GitHub CLI](https://cli.github.com/manual/gh_pr_create). It refuses an
 existing host name. It stages only `default.nix`, `machine.nix`,
-`hardware-configuration.nix`, `operator.pub` and `age.pub`. It never copies
+`hardware-configuration.nix`, `admin.pub` and `age.pub`. It never copies
 the private age identity, SSH host keys, Tailscale state or a full `/etc`.
 
 Read the actual PR. Match the SSH public key, age fingerprint, disk UUIDs,
-hostname and Tailscale choice to the machine. Review all imported Nix code
-as privileged configuration. After merging, the fleet checkout becomes
+hostname, `t3os.adminUser`, disk encryption and Tailscale choice to the
+machine. Review imported Nix code as privileged configuration. After
+merging, the fleet checkout becomes
 the source for further rebuilds. The installed `/etc/nixos` remains an
 offline recovery snapshot.
+
+## Configure a host
+
+Use **Fleet → Configure** with your administrator GitHub CLI login. Pick
+the machine in the trusted fleet. The menu reads the evaluated configuration
+and lets you change Tailscale, T3 Code, [streaming](streaming.md), startup,
+display size and trusted Moonlight interfaces. **Review** evaluates the
+fleet and shows the diff. Confirm separately to publish the PR.
+
+Only modified values are written to `hosts/<name>/preferences.json`.
+**Reset** removes the host's saved overrides through the same review
+process. An agent cannot submit this file through the proposal helper.
+Define shared settings with `lib.mkDefault` in `common.nix` where hosts
+may override them. Conflicting fixed assignments can fail evaluation.
+Check that you will still have a working SSH route before changing the
+tailnet or firewall.
 
 ## Agent workflow
 
@@ -176,6 +214,13 @@ commit to a proposal branch. It never approves, merges or deploys.
 
 ## Deploy one reviewed host
 
+On the target machine, **Fleet → Deploy** checks your trusted local
+checkout, shows the commit and asks before staging it for the next boot.
+Fetch the reviewed merge first. The menu requires a clean tree at the
+local `origin/main` reference or the configured base branch. It leaves
+the running generation active. Reboot when ready, with console access
+for any LUKS2 unlock.
+
 Use a clean, trusted checkout of the merged fleet on an operator workstation.
 Check the target's SSH fingerprint. Verify the desired hostname and generation
 before continuing. These commands use recent `nixos-rebuild` with the NixOS
@@ -186,10 +231,11 @@ trusted Nix user.
 git switch main
 git pull --ff-only
 nix run .#fleet -- check
+admin=$(nix eval --raw .#nixosConfigurations.atlas.config.t3os.adminUser)
 nixos-rebuild boot --flake .#atlas \
-  --build-host operator@atlas.local --target-host operator@atlas.local \
+  --build-host "$admin@atlas.local" --target-host "$admin@atlas.local" \
   --sudo --ask-sudo-password
-ssh -t operator@atlas.local sudo systemctl reboot
+ssh -t "$admin@atlas.local" sudo systemctl reboot
 ```
 
 Use `boot` for first adoption. The bootstrap uses GPT partition labels.

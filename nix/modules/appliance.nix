@@ -8,19 +8,15 @@ let
   tools = import ../tools { inherit pkgs; };
 in
 {
-  imports = [ ./host.nix ];
+  imports = [
+    ./host.nix
+    ./admin.nix
+    ./github.nix
+    ./streaming.nix
+  ];
 
   t3os.enable = true;
   t3os.extraPackages = tools.workstation;
-  users.users.operator = {
-    isNormalUser = true;
-    extraGroups = [ "wheel" ];
-    packages = [
-      (pkgs.callPackage ../operator { })
-      pkgs.gh
-      pkgs.git
-    ];
-  };
   security.sudo.wheelNeedsPassword = true;
 
   services.openssh = {

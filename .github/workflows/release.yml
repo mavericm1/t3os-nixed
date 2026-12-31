@@ -1,0 +1,153 @@
+name: Release live ISO
+run-name: Release ${{ inputs.version || github.ref_name }} live ISO
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "New version from main, e.g. v0.1.0-alpha.1"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version || github.ref_name }}
+  IMAGE: t3os-nixed-x86_64-linux.iso
+
+jobs:
+  build:
+    name: Build and test the generic live USB
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Check the version and source
+        run: |
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || {
+            echo "::error::Use a version like v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          }
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Dispatch from main or push a version tag."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make room for the Nix store and a disposable guest
+        run: |
+          # Only remove unused SDKs on the GitHub-hosted runner.
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h /
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          enable_kvm: true
+          extra_nix_config: |
+            max-jobs = 2
+            cores = 2
+      - name: Check the pinned flake and fleet workflows
+        run: |
+          nix flake check --no-update-lock-file
+          nix run --no-update-lock-file .#test-fleet
+      - name: Build the public ISO
+        run: |
+          nix build --no-update-lock-file .#iso --out-link result-iso
+          test -s "result-iso/iso/$IMAGE"
+          df -h /
+      - name: Exercise an offline USB install
+        run: |
+          if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            nix run --no-update-lock-file .#test-iso
+          else
+            echo "::warning::The runner has no KVM. Run the USB acceptance tests locally."
+          fi
+      - name: Prepare verified release assets
+        run: bash .github/package-iso.sh "result-iso/iso/$IMAGE" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: release-${{ github.run_attempt }}
+          path: dist/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish the tested image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    needs: build
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+          digest-mismatch: error
+      - name: Verify the assembled ISO again
+        working-directory: dist
+        run: |
+          cat "$IMAGE".part??? > "$IMAGE"
+          sha256sum --check --strict SHA256SUMS
+      - name: Create the GitHub release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            # Ref creation fails if someone else has already reserved this version.
+            gh api --method POST "repos/$GH_REPO/git/refs" \
+              -f ref="refs/tags/$VERSION" -f sha="$GITHUB_SHA" --silent
+          fi
+          [[ "$(gh api "repos/$GH_REPO/commits/$VERSION" --jq .sha)" == "$GITHUB_SHA" ]]
+          options=()
+          if [[ "$VERSION" == *-* ]]; then options+=(--prerelease); fi
+          cat > notes.md <<EOF
+          ## T3OS Nixed live USB
+
+          Boot the assembled ISO on an x86-64 UEFI machine. For a guided installation,
+          run **sudo t3os-install** on the live console. Installation requires a blank
+          internal disk of at least 60 GB and explicit confirmation. LUKS2 is optional.
+
+          ### Download and verify
+
+          Run this in an empty directory with Nix. It downloads the parts, verifies
+          their SHA-256 hashes, and writes the ready-to-flash ISO.
+
+              nix run github:$GH_REPO/$VERSION#download-iso -- $VERSION --repo $GH_REPO
+
+          Without Nix, download **download-iso.py** and run it with Python 3.
+
+              python3 download-iso.py $VERSION --repo $GH_REPO
+
+          Or download **SHA256SUMS** and all numbered parts into an empty directory,
+          then assemble and verify the ISO on Linux.
+
+              cat $IMAGE.part??? > $IMAGE
+              sha256sum --check SHA256SUMS
+
+          **Flash only the assembled ISO.** Individual parts cannot boot.
+
+          The ISO SHA-256 is **$(head -1 SHA256SUMS | cut -d' ' -f1)**.
+
+          [USB guide](https://github.com/$GH_REPO/blob/$VERSION/docs/installer.md)
+          · [Build a private installer](https://github.com/$GH_REPO/blob/$VERSION/docs/custom-iso.md)
+          · [Source](https://github.com/$GH_REPO/commit/$GITHUB_SHA)
+          EOF
+          gh release create "$VERSION" --verify-tag "${options[@]}" \
+            --title "T3OS Nixed $VERSION" --notes-file notes.md \
+            SHA256SUMS download-iso.py "$IMAGE".part???

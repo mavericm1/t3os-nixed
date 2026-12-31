@@ -1,0 +1,481 @@
+"""Interactive T3OS Nixed management for a workstation or installed host."""
+
+import argparse
+import json
+import os
+import pwd
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import customize
+import download_iso
+import fleet_preferences
+import github_access
+import install_profile as profile
+from ui import UI, Cancelled
+
+ETC = Path("/etc/t3os")
+HOST = socket.gethostname()
+FLEET = "t3os-fleet"
+
+
+def run(*args, cwd=None):
+    subprocess.run(args, cwd=cwd, check=True)
+
+
+def output(*args, cwd=None):
+    return subprocess.check_output(args, cwd=cwd, text=True).strip()
+
+
+def setting(name):
+    path = ETC / name
+    return path.read_text().strip() if path.is_file() else ""
+
+
+def repository():
+    config = setting("fleet.json")
+    return json.loads(config)["repository"] if config else setting("enroll-repository")
+
+
+def ask_repo(ui):
+    repo = ui.ask(
+        "Fleet", "Private GitHub repository (OWNER/REPO)", repository()
+    ).strip()
+    if not profile.REPO.fullmatch(repo):
+        raise ValueError("Expected a GitHub OWNER/REPO.")
+    return repo
+
+
+def path(text):
+    if not text.strip():
+        raise Cancelled()
+    return Path(text.strip()).expanduser().absolute()
+
+
+def review():
+    input("\nReview the output above. Press Enter to return to the menu. ")
+
+
+def propose(ui, action, *args):
+    run(FLEET, action, *args)
+    review()
+    if ui.confirm(
+        "Publish a proposal",
+        "Recheck the latest files and open a GitHub pull request?\n\nNo machine will be deployed.",
+    ):
+        run(FLEET, action, *args, "--publish")
+        review()
+
+
+def enroll(ui):
+    repo = ask_repo(ui)
+    args = [repo]
+    if not setting("admin-user") or not ui.confirm(
+        "Enrollment", f"Enroll this machine ({HOST}) in {repo}?", default=True
+    ):
+        hostname = ui.ask(
+            "Remote host", "Hostname selected during installation"
+        ).strip()
+        user = ui.ask("SSH access", "Username selected during installation").strip()
+        address = ui.ask(
+            "SSH access", "IP address or DNS name", hostname + ".local"
+        ).strip()
+        args += [hostname, "--user", user, "--address", address]
+    propose(ui, "enroll", *args)
+
+
+def status(ui):
+    def active(unit):
+        return (
+            subprocess.run(
+                ["systemctl", "is-active", "--quiet", unit], check=False
+            ).returncode
+            == 0
+        )
+
+    root = output("findmnt", "-n", "-o", "SOURCE", "/")
+    encrypted = (
+        output("lsblk", "-dn", "-o", "TYPE", root) == "crypt"
+        if root.startswith("/dev/")
+        else False
+    )
+    ui.notice(
+        HOST,
+        "\n".join(
+            [
+                f"Administrator    {setting('admin-user')}",
+                f"Agent            {setting('agent')}",
+                f"Fleet            {repository() or 'Unassigned'}",
+                f"Root disk        {root}  {'(encrypted)' if encrypted else ''}",
+                f"SSH server       {'active' if active('sshd') else 'inactive'}",
+                f"GitHub tokens    {'loaded' if active('t3os-github') else 'inactive'}",
+                f"Tailscale        {'running' if active('tailscaled') else 'off'}",
+                f"NixOS            {output('nixos-version')}",
+            ]
+        ),
+    )
+
+
+def github(ui):
+    action = ui.choose(
+        "GitHub access",
+        "The host stores local credentials encrypted with SOPS.",
+        [
+            ("Configure", "Set or rotate enrollment and agent tokens"),
+            ("Login", "Sign in to GitHub CLI as the current user"),
+            ("Remove", "Remove both local tokens"),
+        ],
+    )
+    if action == "Login":
+        run(
+            "gh",
+            "auth",
+            "login",
+            "--hostname",
+            "github.com",
+            "--git-protocol",
+            "https",
+            "--web",
+        )
+        review()
+    else:
+        run(
+            "sudo",
+            "t3os-github",
+            "clear" if action == "Remove" else "configure",
+            *([] if ui.graphical else ["--console"]),
+        )
+
+
+def update_t3(ui):
+    agent = setting("agent")
+    uid = pwd.getpwnam(agent).pw_uid
+    restart = ui.confirm(
+        "Update T3 Code",
+        "Restart the service after updating?\n\nRestarting interrupts active sessions. Choose No to update only.",
+    )
+    run(
+        "sudo",
+        "-H",
+        "-u",
+        agent,
+        "env",
+        f"XDG_RUNTIME_DIR=/run/user/{uid}",
+        f"/etc/profiles/per-user/{agent}/bin/t3os",
+        "update-t3",
+        *(["--restart"] if restart else []),
+    )
+    review()
+
+
+def streaming(ui):
+    info = json.loads(setting("streaming.json"))
+    unit = "t3os-sunshine"
+    active = (
+        output("systemctl", "show", "-p", "ActiveState", "--value", unit) == "active"
+    )
+    addresses = [
+        addr["local"]
+        for nic in json.loads(output("ip", "-j", "-4", "address", "show"))
+        if nic["ifname"] in info["interfaces"]
+        for addr in nic["addr_info"]
+    ]
+    endpoint = ", ".join(addresses) or "No address on a trusted interface"
+    action = ui.choose(
+        "Sunshine and Moonlight",
+        f"{'Running' if active else 'Stopped'}  /  {info['resolution']}  /  {endpoint}\n"
+        + "Apps: "
+        + ", ".join(info["apps"]),
+        [
+            ("Stop", "End the desktop and its applications")
+            if active
+            else ("Start", "Start a private virtual agent desktop"),
+            ("Pair", "Show client setup and PIN instructions"),
+        ],
+    )
+    if action == "Stop":
+        if ui.confirm(
+            "Stop Sunshine",
+            "Close the streaming desktop and its apps? Save your work first.",
+        ):
+            run("sudo", "systemctl", "stop", unit)
+        return
+    if action == "Start":
+        if not ui.confirm(
+            "Share the agent desktop",
+            "A paired client can control the agent account, including its files and GitHub access. Start Sunshine for this boot?",
+        ):
+            return
+        run("sudo", "systemctl", "start", unit)
+    ui.notice(
+        "Connect a trusted client",
+        "Start Sunshine, then keep this tunnel open on your workstation.\n"
+        f"ssh -N -L 47990:127.0.0.1:47990 {setting('admin-user')}@{HOST}.local\n\n"
+        "Open https://localhost:47990 and create your Sunshine login on first use.\n"
+        "Open Moonlight and add the host by IP. Approve its PIN in Sunshine.\n\n"
+        f"Host: {endpoint}\nAllowed interfaces: {', '.join(info['interfaces']) or 'local only'}\n"
+        "Use Tailscale or configure t3os.streaming.interfaces in the fleet.",
+    )
+
+
+def host(ui):
+    action = ui.choose(
+        "Host settings",
+        f"{HOST}   /   {setting('admin-user')}",
+        [
+            ("Status", "Accounts, disk, network and credentials"),
+            ("GitHub", "Sign in, configure or remove tokens"),
+            ("Network", "Wi-Fi and Ethernet connections"),
+            ("Tailscale", "Join or reauthenticate this device"),
+            ("T3Code", "Update T3 Code and optionally restart"),
+        ],
+    )
+    if action == "Status":
+        status(ui)
+    elif action == "GitHub":
+        github(ui)
+    elif action == "Network":
+        run("sudo", "nmtui")
+    elif action == "Tailscale":
+        if not Path("/run/current-system/sw/bin/tailscale").is_file():
+            ui.notice(
+                "Tailscale is off",
+                "Enable services.tailscale.enable in the fleet host configuration and deploy it before joining.",
+            )
+            return
+        run("sudo", "tailscale", "up")
+        review()
+    else:
+        update_t3(ui)
+
+
+def fleet(ui):
+    action = ui.choose(
+        "Fleet configuration",
+        "Use your trusted private checkout for configuration and secrets.",
+        [
+            ("Create", "Initialize a local fleet repository"),
+            ("Configure", "Change a host's settings in a reviewed PR"),
+            ("Check", "Evaluate a fleet checkout"),
+            ("Secrets", "Set up SOPS, edit or rekey a host"),
+            ("Update", "Preview a distribution update and open a PR"),
+            ("Deploy", "Stage a reviewed generation for this host"),
+        ],
+    )
+    if action == "Create":
+        repo = ask_repo(ui)
+        dest = path(
+            ui.ask(
+                "New fleet",
+                "New local directory",
+                str(Path.home() / "Code" / repo.split("/")[1]),
+            )
+        )
+        run("t3os-init-fleet", dest, repo, "github:mavericm1/t3os-nixed")
+    elif action == "Configure":
+        base = json.loads(setting("fleet.json") or "{}").get("baseBranch", "main")
+        return fleet_preferences.configure(ui, ask_repo(ui), base)
+    elif action == "Update":
+        return propose(ui, "update", ask_repo(ui))
+    else:
+        checkout = path(
+            ui.ask(
+                "Fleet checkout",
+                "Path to the private fleet repository",
+                str(Path.cwd()),
+            )
+        )
+        if not (checkout / "flake.nix").is_file() or not (checkout / "hosts").is_dir():
+            raise ValueError(
+                "This directory does not contain a fleet flake and hosts directory."
+            )
+        if action == "Check":
+            run(FLEET, "check", cwd=checkout)
+        elif action == "Secrets":
+            command = ui.choose(
+                "SOPS",
+                "Only ciphertext and public recipients belong in Git.",
+                [
+                    ("init", "Set up an operator identity"),
+                    ("edit", "Edit a host's encrypted secrets"),
+                    ("rekey", "Refresh the host's recipients"),
+                ],
+            )
+            hosts = sorted(
+                d.name
+                for d in (checkout / "hosts").iterdir()
+                if d.is_dir() and profile.HOST.fullmatch(d.name)
+            )
+            target = (
+                []
+                if command == "init"
+                else [
+                    ui.choose(
+                        "Host",
+                        "Choose a machine.",
+                        [(h, "Host secrets") for h in hosts],
+                    )
+                ]
+            )
+            run(FLEET, "secrets", command, *target, cwd=checkout)
+        else:
+            if not setting("admin-user") or not (checkout / "hosts" / HOST).is_dir():
+                raise ValueError(
+                    "Run on the installed machine using a fleet checkout containing this host."
+                )
+            branch = json.loads(setting("fleet.json") or "{}").get("baseBranch", "main")
+            commit = output("git", "rev-parse", "HEAD", cwd=checkout)
+            if output("git", "status", "--porcelain", cwd=checkout) or commit != output(
+                "git", "rev-parse", f"refs/remotes/origin/{branch}", cwd=checkout
+            ):
+                raise ValueError(f"Use a clean reviewed checkout at origin/{branch}.")
+            run(FLEET, "check", cwd=checkout)
+            if not ui.confirm(
+                "Stage this generation",
+                f"Build {HOST} from the reviewed commit below and select it for the next boot?\n\n{commit}\n\nThe running system will stay active.",
+            ):
+                return
+            run(
+                "sudo",
+                "nixos-rebuild",
+                "boot",
+                "--flake",
+                f".#{HOST}",
+                "--no-update-lock-file",
+                cwd=checkout,
+            )
+    review()
+
+
+def private_iso(ui):
+    base = ui.ask(
+        "Private ISO", "Generic ISO path, or leave blank to build from the locked flake"
+    ).strip()
+    output_path = path(
+        ui.ask(
+            "Private ISO", "New private ISO path", str(Path.cwd() / customize.PERSONAL)
+        )
+    )
+    data = dict(profile.DEFAULT)
+    for name, label in (
+        ("username", "Your login username"),
+        ("hostname", "Fleet hostname"),
+        ("repository", "Fleet GitHub OWNER/REPO"),
+    ):
+        response = ui.ask(
+            "Installer defaults", label + " (blank to ask at install time)"
+        ).strip()
+        if response:
+            data[name] = response
+    while True:
+        key = ui.ask(
+            "SSH access", "Path to an Ed25519 public key (.pub), blank to finish"
+        ).strip()
+        if not key:
+            break
+        data.setdefault("sshKeys", []).append(
+            profile.public_key(path(key).read_text())[0]
+        )
+        if not ui.confirm("SSH access", "Add another public key?"):
+            break
+    data["encrypt"] = ui.confirm(
+        "Disk encryption",
+        "Suggest LUKS2 at install time?\nUnlocking requires console access on every boot.",
+        default=True,
+    )
+    data["tailscale"] = ui.confirm(
+        "Tailscale", "Suggest joining the tailnet during installation?"
+    )
+    profile.validate(data, encrypted=False)
+    if "repository" in data and ui.confirm(
+        "Private credentials",
+        "Add GitHub access for enrollment and agents?\nA passphrase will protect the USB profile.",
+    ):
+        data["github"] = github_access.prompt_tokens(ui)
+    summary = f"Create {output_path}?\n\n{len(data.get('sshKeys', []))} SSH keys  /  {data.get('repository', 'No preset fleet')}\n"
+    summary += (
+        "Encrypted GitHub access included."
+        if "github" in data
+        else "Public defaults only."
+    )
+    if not ui.confirm("Build private ISO", summary):
+        return
+    customize.personalize(data, output_path, path(base) if base else None)
+    review()
+
+
+def media(ui):
+    action = ui.choose(
+        "Installer media",
+        "Build and verify an image here. Write it to USB with a raw image writer.",
+        [
+            ("Download", "Get a release and verify SHA-256"),
+            ("Build", "Build the generic offline ISO"),
+            ("Customize", "Create a private ISO with install defaults"),
+        ],
+    )
+    if action == "Customize":
+        return private_iso(ui)
+    if action == "Download":
+        tag = ui.ask(
+            "Download release",
+            "Release tag from github.com/mavericm1/t3os-nixed/releases",
+        ).strip()
+        download_iso.fetch(tag)
+    else:
+        link = path(
+            ui.ask("Build installer", "New output link", str(Path.cwd() / "result-iso"))
+        )
+        if link.exists() or link.is_symlink():
+            raise ValueError("Choose an unused output path.")
+        print("Built", customize.build(link))
+    review()
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="t3os-manage", description=__doc__)
+    parser.add_argument("--console", action="store_true", help="use numbered menus")
+    args = parser.parse_args()
+    if os.geteuid() == 0 or setting("agent") == pwd.getpwuid(os.getuid()).pw_name:
+        sys.exit(
+            "Run t3os-manage as your human login. Specific host operations will ask for sudo."
+        )
+    ui = UI("T3OS Nixed  /  Management", console=args.console)
+    actions = {
+        "Enroll": ("Enroll a machine in a fleet", enroll),
+        "Fleet": ("Configuration, secrets and updates", fleet),
+        "ISO": ("Download, build or personalize installer media", media),
+    }
+    if setting("admin-user"):
+        actions = {
+            "Host": ("Status, network, GitHub access and T3 Code", host),
+            **(
+                {"Share": ("Sunshine desktop and Moonlight apps", streaming)}
+                if setting("streaming.json")
+                else {}
+            ),
+            **actions,
+        }
+    while True:
+        try:
+            item = ui.choose(
+                "T3OS Nixed",
+                f"{HOST}   /   {repository() or 'No fleet configured'}",
+                [(name, label) for name, (label, _) in actions.items()],
+                back="Exit",
+            )
+        except (Cancelled, KeyboardInterrupt, EOFError):
+            return
+        try:
+            actions[item][1](ui)
+        except (Cancelled, KeyboardInterrupt, EOFError):
+            continue
+        except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
+            print(f"\nAction stopped. {error}", file=sys.stderr)
+            review()
+
+
+if __name__ == "__main__":
+    main()

@@ -57,7 +57,72 @@ def boot(firmware, *devices):
         child.close(force=True)
 
 
-def install(iso, firmware, password, tailscale):
+def private_image(iso, username, tailscale, unlock):
+    child = pexpect.spawn(
+        "t3os-custom-iso",
+        [
+            "--iso",
+            str(iso),
+            "--username",
+            username,
+            "--hostname",
+            "atlas",
+            "--repo",
+            "example/fleet",
+            "--ssh-key",
+            "testkey.pub",
+            "--github",
+            "--encrypt",
+            "--tailscale" if tailscale else "--no-tailscale",
+        ],
+        encoding="utf-8",
+        timeout=180,
+    )
+    try:
+        child.expect_exact("GitHub token for enrollment and agents:")
+        child.sendline(secrets.token_hex(22))  # Synthetic, never sent to GitHub.
+        child.expect_exact("Enter passphrase")
+        child.sendline(unlock)
+        child.expect_exact("Confirm passphrase")
+        child.sendline(unlock)
+        child.expect_exact("Private ISO ready")
+        child.expect(pexpect.EOF)
+    finally:
+        child.close(force=True)
+    if child.exitstatus != 0:
+        raise RuntimeError("Could not personalize the USB image")
+    return Path("t3os-nixed-private.iso").resolve(strict=True)
+
+
+def guided_setup(console, unlock, passphrase):
+    """Exercise the full-screen installer at a conventional serial terminal size."""
+    console.expect_exact("]$")
+    console.sendline("stty rows 24 cols 80; TERM=xterm-256color sudo t3os-install")
+    for prompt, answer in [
+        ("Only eligible disks", "\r"),
+        ("Unlock the install profile", "\r"),
+        ("Enter passphrase", unlock + "\r"),
+        ("Fleet hostname", "\r"),
+        ("Your username", "\r"),
+        ("Authorize these keys", "\r"),
+        ("Fleet GitHub repo", "\r"),
+        ("Install the same token", "y"),
+        ("Set up Tailscale", "\r"),
+        ("Encrypt the system", "\r"),
+        ("Disk passphrase", passphrase + "\r"),
+        ("Confirm disk passphrase", passphrase + "\r"),
+        ("LUKS2 except /boot", "\r"),
+        ("INSTALL atlas /dev/vda", "INSTALL atlas /dev/vda\r"),
+    ]:
+        if console.expect_exact(
+            [prompt, "Installation stopped.", "Traceback"], timeout=90
+        ):
+            raise RuntimeError(f"Full-screen installer stopped before {prompt}")
+        console.send(answer)
+    print("Encrypted install profile and full-screen review passed", flush=True)
+
+
+def install(iso, firmware, username, password, tailscale, unlock, passphrase):
     public = Path("testkey.pub").read_text().strip()
     with boot(
         firmware,
@@ -73,7 +138,7 @@ def install(iso, firmware, password, tailscale):
 
         def shell():
             console.expect_exact("]$")
-            console.sendline("sudo t3os-install")
+            console.sendline("sudo t3os-install --console")
 
         def setup():
             shell()
@@ -81,13 +146,22 @@ def install(iso, firmware, password, tailscale):
             console.sendline("/dev/vda")
             console.expect_exact("Fleet hostname:")
             console.sendline("atlas")
-            console.expect_exact("Operator SSH public key")
+            for reserved in ("root", "agent"):
+                console.expect_exact("Your username:")
+                console.sendline(reserved)
+                console.expect_exact("That username is reserved")
+            console.expect_exact("Your username:")
+            console.sendline(username)
+            console.expect_exact("Your SSH public key")
             console.sendline(public)
             console.expect_exact("Fleet GitHub repo")
             console.sendline("example/fleet")
             console.expect_exact("Set up Tailscale")
             console.sendline("y" if tailscale else "n")
+            console.expect_exact("Encrypt the system")
+            console.sendline("n")
             console.expect_exact("Planned partitions")
+            console.expect_exact(f"SSH as {username} (sudo with password) and agent")
             console.expect_exact("Type 'INSTALL atlas /dev/vda' to proceed:")
 
         console.expect_exact("t3os-live login: nixos")
@@ -95,13 +169,16 @@ def install(iso, firmware, password, tailscale):
         console.expect_exact("Type the full device path")
         console.sendline("/dev/sda")
         console.expect_exact("no eligible disk selected")
-        setup()
-        console.sendline("cancel")
-        console.expect_exact("confirmation did not match, disk untouched")
-        print("USB rejected and canceled install left the disk blank", flush=True)
-        setup()
-        console.sendline("INSTALL atlas /dev/vda")
-        console.expect_exact("Installing NixOS from USB")
+        if unlock:
+            guided_setup(console, unlock, passphrase)
+        else:
+            setup()
+            console.sendline("cancel")
+            console.expect_exact("confirmation did not match, disk untouched")
+            print("USB rejected and canceled install left the disk blank", flush=True)
+            setup()
+            console.sendline("INSTALL atlas /dev/vda")
+        console.expect_exact("Installing NixOS from USB", timeout=300)
         result = console.expect(
             ["New password:", "Installation stopped.", "Traceback"], timeout=900
         )
@@ -116,7 +193,9 @@ def install(iso, firmware, password, tailscale):
         console.expect_exact("Compare the SSH host fingerprint")
         console.expect(r"SHA256:[A-Za-z0-9+/]{43}")
         fingerprint = console.after
-        console.expect_exact("Installed atlas.")
+        console.expect_exact(f"Connect with ssh {username}@atlas.local")
+        if unlock:
+            console.send("\r")
         shell()
         console.expect_exact("no eligible internal disk")
         print("Offline install complete and reuse of the disk refused", flush=True)
@@ -173,13 +252,30 @@ def verify_screen(options):
         print("Temporary screen worked through SSH and cleaned up", flush=True)
 
 
-def verify(firmware, fingerprint, tailscale):
+def unlock_console(console, passphrase):
+    # The boot prompt belongs to the virtual keyboard. Wait for the firmware
+    # and boot menu, then type a disposable hex passphrase exactly once.
+    console.expect_exact("BdsDxe: starting Boot", timeout=90)
+    time.sleep(15)
+    console.sendcontrol("a")
+    console.send("c")
+    console.expect_exact("(qemu)")
+    for key in [*passphrase, "ret"]:
+        console.sendline(f"sendkey {key} 25")
+        console.expect_exact("(qemu)")
+    console.sendcontrol("a")
+    console.send("c")
+
+
+def verify(firmware, fingerprint, username, password, tailscale, passphrase):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = str(listener.getsockname()[1])
     with boot(
         firmware, "-nic", f"user,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:22"
     ) as console:
+        if passphrase:
+            unlock_console(console, passphrase)
         # Installed hosts start sshd without a serial console.
         for _ in range(60):
             scan = subprocess.run(
@@ -220,9 +316,14 @@ def verify(firmware, fingerprint, tailscale):
             port,
         ]
 
-        def ssh(user, command):
+        def ssh(user, command, **kwargs):
             run(
-                "ssh", *options, user + "@127.0.0.1", "set -eu\n" + command, timeout=300
+                "ssh",
+                *options,
+                user + "@127.0.0.1",
+                "set -eu\n" + command,
+                timeout=300,
+                **kwargs,
             )
 
         ssh(
@@ -254,24 +355,104 @@ def verify(firmware, fingerprint, tailscale):
         """,
         )
         ssh(
-            "operator",
+            username,
             """
+            test "$(id -un)" = "$(nix eval --offline --raw /etc/nixos#nixosConfigurations.atlas.config.t3os.adminUser)"
+            test "$HOME" = "/home/$(id -un)" && test -w "$HOME"
+            id -nG | grep -qw wheel
+            if getent passwd operator; then exit 1; fi
             if sudo -n true 2>/dev/null; then exit 1; fi
+            test "$(sudo -S -k -p '' id -u)" = 0
             test "$(cat /etc/t3os/enroll-repository)" = example/fleet
+            test -s /etc/nixos/hosts/atlas/admin.pub
             test -s /etc/nixos/hosts/atlas/age.pub
             test -s /etc/nixos/hosts/atlas/hardware-configuration.nix
             t3os-fleet enroll --help >/dev/null
             nix flake check --offline --no-build --no-update-lock-file /etc/nixos
         """,
+            input=password + "\n",
         )
         if tailscale:
-            ssh("operator", "systemctl is-enabled tailscaled.service")
+            ssh(username, "systemctl is-enabled tailscaled.service")
         else:
             ssh(
-                "operator",
+                username,
                 "if systemctl is-enabled --quiet tailscaled.service; then exit 1; fi",
             )
+        if passphrase:
+            ssh(
+                username,
+                """
+                for target in root home data; do
+                    test "$(lsblk -dno TYPE /dev/mapper/t3os-$target)" = crypt
+                    grep -q "boot.initrd.luks.devices.*t3os-$target.*by-uuid" /etc/nixos/hosts/atlas/hardware-configuration.nix
+                done
+                test "$(findmnt -no FSTYPE /boot)" = vfat
+                systemctl is-active --quiet t3os-github
+                test -r /run/t3os-github/enrollment
+                test ! -r /run/t3os-github/agent
+                test "$(stat -c %a /run/t3os-github/enrollment)" = 400
+                test ! -r /var/lib/t3os/github.sops.json
+                t3os-manage --help >/dev/null
+            """,
+            )
+            ssh(
+                "agent",
+                """
+                test ! -r /run/t3os-github/enrollment
+                test "$(stat -c %a /run/t3os-github/agent)" = 400
+                test -z "${GH_TOKEN-}"
+                gh auth token >/dev/null
+                git config --get credential.https://github.com.helper | grep -q 'gh auth git-credential'
+            """,
+            )
+            print(
+                "One unlock, three encrypted volumes and scoped GitHub access passed",
+                flush=True,
+            )
+        ssh(
+            username,
+            """
+            if systemctl is-active --quiet t3os-sunshine; then exit 1; fi
+            t3os-manage --help >/dev/null
+            test "$(systemctl show -p User --value t3os-sunshine)" = agent
+            sudo -S -k -p '' systemctl start t3os-sunshine || {
+                journalctl -b -u t3os-sunshine --no-pager -n 30
+                exit 1
+            }
+        """,
+            input=password + "\n",
+        )
+        ssh(
+            "agent",
+            """
+            systemctl is-active --quiet t3os-sunshine
+            test -S /run/t3os-sunshine/pulse/native
+            curl --insecure -sS --max-time 5 -o /dev/null https://127.0.0.1:47990
+            t3os desktop xdpyinfo | grep -F '1920x1080 pixels'
+            QT_QPA_PLATFORM=offscreen moonlight --help | grep -q 'List the available apps'
+        """,
+        )
         verify_screen(options)
+        ssh(
+            username,
+            "sudo -S -k -p '' systemctl restart t3os-sunshine",
+            input=password + "\n",
+        )
+        ssh(
+            "agent",
+            "test -S /run/t3os-sunshine/pulse/native && t3os desktop xdpyinfo >/dev/null",
+        )
+        ssh(
+            username,
+            "sudo -S -k -p '' systemctl stop t3os-sunshine",
+            input=password + "\n",
+        )
+        ssh("agent", "test ! -e /run/t3os-sunshine/Xauthority")
+        print(
+            "Sunshine desktop, separate temporary display, restart and clean stop passed",
+            flush=True,
+        )
         print(
             "Installed machine passed SSH, tool, storage, privilege and flake checks",
             flush=True,
@@ -289,6 +470,11 @@ def main():
     parser.add_argument("--firmware", type=Path, required=True)
     parser.add_argument(
         "--tailscale", action="store_true", help="select the offline Tailscale path"
+    )
+    parser.add_argument(
+        "--personalized",
+        action="store_true",
+        help="create a private ISO and use the full-screen LUKS2 and GitHub setup",
     )
     args = parser.parse_args()
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
@@ -312,8 +498,16 @@ def main():
             "-C",
             "vm-only",
         )
-        fingerprint = install(iso, firmware, secrets.token_hex(18), args.tailscale)
-        verify(firmware, fingerprint, args.tailscale)
+        username = "dev-user" if args.tailscale else "mira"
+        password = secrets.token_hex(18)
+        unlock = secrets.token_hex(16) if args.personalized else None
+        passphrase = secrets.token_hex(10) if args.personalized else None
+        if args.personalized:
+            iso = private_image(iso, username, args.tailscale, unlock)
+        fingerprint = install(
+            iso, firmware, username, password, args.tailscale, unlock, passphrase
+        )
+        verify(firmware, fingerprint, username, password, args.tailscale, passphrase)
 
 
 if __name__ == "__main__":

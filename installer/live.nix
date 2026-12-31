@@ -2,36 +2,54 @@
   lib,
   pkgs,
   modulesPath,
-  target,
-  tailnetTarget,
+  targets,
   ...
 }:
 let
   source = import ../nix/source.nix lib;
+  systems = lib.mapAttrs (_: target: target.system.build.toplevel) targets;
+  reservedUsers = lib.unique (
+    lib.concatMap (t: builtins.attrNames t.users.users) (builtins.attrValues targets)
+  );
   layout = import ./layout.nix;
-  definitions = pkgs.linkFarm "t3os-repart" (
-    lib.imap1 (i: p: {
-      name = "${toString (10 * i)}-${p.label}.conf";
-      path = pkgs.writeText "${p.label}.conf" (
-        lib.generators.toINI { } {
-          Partition = {
-            Type = p.type;
-            Label = p.label;
-            Format = p.fs;
-            SizeMinBytes = "${toString p.min}G";
-            Weight = if p.mount == "/home" then 4000 else 1000;
+  definitions =
+    encrypted:
+    pkgs.linkFarm "t3os-repart" (
+      lib.imap1 (i: p: {
+        name = "${toString (10 * i)}-${p.label}.conf";
+        path = pkgs.writeText "${p.label}.conf" (
+          lib.generators.toINI { } {
+            Partition = {
+              Type = p.type;
+              Label = p.label;
+              Format = p.fs;
+              SizeMinBytes = "${toString p.min}G";
+              Weight = if p.mount == "/home" then 4000 else 1000;
+            }
+            // lib.optionalAttrs (p ? max) { SizeMaxBytes = "${toString p.max}G"; }
+            // lib.optionalAttrs (encrypted && p.mount != "/boot") { Encrypt = "key-file"; };
           }
-          // lib.optionalAttrs (p ? max) { SizeMaxBytes = "${toString p.max}G"; };
-        }
-      );
-    }) layout
+        );
+      }) layout
+    );
+  manifest = pkgs.writeText "t3os-installer.json" (
+    builtins.toJSON {
+      inherit systems layout reservedUsers;
+      definitions = {
+        plain = definitions false;
+        encrypted = definitions true;
+      };
+    }
   );
   installer = pkgs.writeShellApplication {
     name = "t3os-install";
     runtimeInputs = with pkgs; [
       age
+      cryptsetup
       coreutils
+      dialog
       openssh
+      sops
       tailscale
       iproute2
       util-linux
@@ -41,8 +59,7 @@ let
       xfsprogs
     ];
     text = ''
-      exec ${pkgs.python3}/bin/python3 -I ${./install.py} \
-        ${target} ${tailnetTarget} ${source} ${definitions} ${pkgs.writeText "layout.json" (builtins.toJSON layout)}
+      exec ${pkgs.python3}/bin/python3 -Es ${source}/installer/install.py ${manifest} "$@"
     '';
   };
 in
@@ -67,12 +84,15 @@ in
   image.baseName = lib.mkForce "t3os-nixed-x86_64-linux";
   isoImage = {
     volumeID = "T3OS_NIXED";
+    contents = [
+      {
+        source = pkgs.writeText "t3os-profile" (builtins.toJSON { version = 1; });
+        target = "/t3os-profile";
+      }
+    ];
     prependToMenuLabel = "T3OS Nixed • ";
     squashfsCompression = "zstd -Xcompression-level 6";
-    storeContents = [
-      target
-      tailnetTarget
-    ];
+    storeContents = builtins.attrValues systems;
   };
 
   environment.systemPackages = [

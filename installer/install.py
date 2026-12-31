@@ -1,5 +1,6 @@
 """Interactive, offline NixOS installation from the T3OS live image."""
 
+import argparse
 import json
 import os
 import re
@@ -8,10 +9,17 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
+import github_access
+import install_profile as profile
+from ui import UI, Cancelled
+
 ROOT = Path("/mnt")
+SOURCE = Path(__file__).resolve().parents[1]
 GIB = 1024**3
+ui = UI("T3OS Nixed  /  Install", console=True)
 
 
 def run(*args, **kwargs):
@@ -79,7 +87,22 @@ def select_disk():
             candidates[d["path"]] = d
     if not candidates:
         raise ValueError("no eligible internal disk")
-    choice = input("Type the full device path (blank cancels): ").strip()
+    if ui.graphical:
+        choice = ui.choose(
+            "Select a blank internal disk",
+            "Only eligible disks are listed. Check the model, serial and size.\n"
+            "You will confirm the entire plan before any data is written.",
+            [
+                (
+                    path,
+                    f"{d['size'] / GIB:.1f} GiB  {d['model'] or 'Disk'}  {d['serial'] or ''}",
+                )
+                for path, d in candidates.items()
+            ],
+            back="Cancel",
+        )
+    else:
+        choice = input("Type the full device path (blank cancels): ").strip()
     if choice not in candidates:
         raise ValueError("no eligible disk selected")
     disk = candidates[choice]
@@ -94,31 +117,92 @@ def verify_disk(disk, layout):
     check_blank(current)
     for part in layout:
         label = part["label"]
-        if os.path.lexists(f"/dev/disk/by-partlabel/{label}"):
+        if os.path.lexists(f"/dev/disk/by-partlabel/{label}") or os.path.lexists(
+            f"/dev/mapper/{label}"
+        ):
             raise ValueError(f"another disk already has a {label} partition")
     if ROOT.is_mount() or (ROOT.exists() and any(ROOT.iterdir())):
         raise ValueError("/mnt must be empty and unmounted")
 
 
+def read_username(reserved_users, default=""):
+    while True:
+        username = ui.ask("Administrator login", "Your username", default).strip()
+        try:
+            profile.check_username(username, reserved_users)
+            return username
+        except ValueError as exc:
+            ui.notice("Choose another username", str(exc))
+            default = ""
+
+
 def read_public_key():
-    line = input(
-        "Operator SSH public key (ssh-ed25519 ... or absolute .pub path): "
+    line = ui.ask(
+        "SSH access", "Your SSH public key (ssh-ed25519 ... or absolute .pub path)"
     ).strip()
     if line.startswith("/") and line.endswith(".pub"):
         line = Path(line).read_text().strip()
-    if "\n" in line or not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/]+=*(?: .*)?", line):
-        raise ValueError("expected one OpenSSH Ed25519 public key")
-    key = " ".join(line.split()[:2]) + "\n"
-    run("ssh-keygen", "-lf", "-", input=key)
-    return key
+    return profile.public_key(line)[0]
 
 
-def mount_target(disk, layout):
+def read_passphrase():
+    while True:
+        first = ui.ask("LUKS2 disk encryption", "Disk passphrase", secret=True)
+        if (
+            len(first) < 12
+            or len(first.encode()) > 256
+            or not first.isascii()
+            or not first.isprintable()
+        ):
+            ui.notice(
+                "Choose a disk passphrase",
+                "Use 12–256 printable ASCII characters. The early boot keyboard uses the US layout.",
+            )
+            continue
+        if first == ui.ask(
+            "LUKS2 disk encryption", "Confirm disk passphrase", secret=True
+        ):
+            return first.encode()
+        ui.notice("Try again", "Disk passphrases did not match.")
+
+
+@contextmanager
+def mounted_target(disk, layout, password):
+    opened = []
+    try:
+        mount_target(disk, layout, password, opened)
+        yield
+    finally:
+        if ROOT.is_mount():
+            run("umount", "-R", ROOT)
+        for label in reversed(opened):
+            run("cryptsetup", "close", label)
+
+
+def mount_target(disk, layout, password, opened):
     run("udevadm", "settle", "--timeout=30")
     for part in sorted(layout, key=lambda item: len(item["mount"])):
         path = Path("/dev/disk/by-partlabel", part["label"]).resolve(strict=True)
         if output("lsblk", "-dnpo", "PKNAME", path) != disk["path"]:
             raise ValueError(f"{path} does not belong to the selected disk")
+        if password and part["mount"] != "/boot":
+            label = part["label"]
+            subprocess.run(
+                [
+                    "cryptsetup",
+                    "open",
+                    "--type",
+                    "luks2",
+                    "--key-file",
+                    "-",
+                    path,
+                    label,
+                ],
+                input=password,
+                check=True,
+            )
+            opened.append(label)
+            path = Path("/dev/mapper", label)
         location = ROOT / part["mount"].lstrip("/")
         location.mkdir(exist_ok=True, parents=True)
         opts = ["-o", "umask=0077"] if part["fs"] == "vfat" else []
@@ -205,15 +289,48 @@ def join_tailnet(name):
                     daemon.kill()
                     daemon.wait()
     except (ValueError, OSError, subprocess.SubprocessError, KeyboardInterrupt):
-        print("Tailnet login pending. After boot, run 'sudo tailscale up' as operator.")
+        print(
+            "Tailnet login pending. After boot, run 'sudo tailscale up' from your account."
+        )
 
 
-def personalize(source, name, key, repository, tailscale):
+def create_admin(username):
+    # Use the target's shadow tools. Pass the name as a separate argument.
+    enter = ["nixos-enter", "--root", ROOT, "--"]
+    bin_dir = "/nix/var/nix/profiles/system/sw/bin"
+    run(
+        *enter,
+        f"{bin_dir}/useradd",
+        "-m",
+        "-d",
+        f"/home/{username}",
+        "-g",
+        "users",
+        "-G",
+        "wheel",
+        "-s",
+        "/run/current-system/sw/bin/bash",
+        username,
+    )
+    print(
+        f"Set a local password for {username} to use sudo. SSH uses keys only.",
+        flush=True,
+    )
+    while subprocess.run(
+        [*enter, f"{bin_dir}/passwd", username], check=False
+    ).returncode:
+        if input("Password setup failed. Retry? [Y/n] ").lower() in ("n", "no"):
+            raise ValueError(f"password for {username} has not been configured")
+
+
+def personalize(name, username, key, repository, tailscale, tokens):
+    source = SOURCE
     etc = ROOT / "etc"
     (etc / "hostname").write_text(name + "\n")
     keys = etc / "t3os/first-boot"
     keys.mkdir(parents=True, exist_ok=True)
-    for user in ("operator", "agent"):
+    (etc / "t3os/admin-user").write_text(username + "\n")
+    for user in (username, "agent"):
         (keys / user).write_text(key)
     ssh = etc / "ssh"
     ssh.mkdir(exist_ok=True)
@@ -228,13 +345,14 @@ def personalize(source, name, key, repository, tailscale):
     host.mkdir()
     record = (source / "installer/record.nix.in").read_text()
     record = record.replace("@tailscale@", json.dumps(tailscale))
+    record = record.replace("@username@", json.dumps(username))
     (host / "default.nix").write_text(
         record.replace("@repository@", json.dumps(repository))
     )
     if repository:
         (etc / "t3os/enroll-repository").write_text(repository + "\n")
     shutil.copyfile(source / "installer/machine.nix", host / "machine.nix")
-    (host / "operator.pub").write_text(key)
+    (host / "admin.pub").write_text(key)
     with (host / "hardware-configuration.nix").open("w") as out:
         run(
             "nixos-generate-config",
@@ -248,22 +366,158 @@ def personalize(source, name, key, repository, tailscale):
     secret.parent.mkdir(mode=0o700)
     run("age-keygen", "-o", secret, stderr=subprocess.PIPE)
     (host / "age.pub").write_text(output("age-keygen", "-y", secret) + "\n")
+    if tokens:
+        github_access.seal(ROOT, tokens)
     run("nix", "flake", "lock", "--offline", str(config), "--quiet")
-    print("Set a local password for the human operator. SSH uses keys only.")
-    while subprocess.run(
-        ["nixos-enter", "--root", ROOT, "-c", "passwd operator"], check=False
-    ).returncode:
-        if input("Password setup failed. Retry? [Y/n] ").lower() in ("n", "no"):
-            raise ValueError("operator password has not been configured")
+    create_admin(username)
     if tailscale:
         join_tailnet(name)
-    print("Compare the SSH host fingerprint before enrolling this machine:")
-    run("ssh-keygen", "-lf", ssh_key.with_suffix(".pub"))
-    print("Check this public recipient fingerprint on the enrollment PR:")
-    run("sha256sum", host / "age.pub")
+    return (
+        "Compare the SSH host fingerprint before enrolling this machine:\n"
+        + output("ssh-keygen", "-lf", ssh_key.with_suffix(".pub")).split()[1]
+        + "\nCheck this public recipient fingerprint on the enrollment PR:\n"
+        + output("sha256sum", host / "age.pub").split()[0]
+    )
 
 
-def install(target, tailnet_target, source, definitions, layout):
+def identity(defaults, reserved):
+    while True:
+        name = ui.ask(
+            "Machine identity", "Fleet hostname", defaults.get("hostname", "")
+        ).strip()
+        if profile.HOST.fullmatch(name):
+            break
+        ui.notice(
+            "Invalid hostname", "Use a lowercase DNS label starting with a letter."
+        )
+    username = read_username(reserved, defaults.get("username", ""))
+    keys = defaults.get("sshKeys", [])
+    if keys:
+        fingerprints = "\n".join(profile.public_key(k)[1] for k in keys)
+        if len(keys) > 8:
+            ui.notice("Review SSH fingerprints", fingerprints)
+            fingerprints = f"{len(keys)} keys on the preceding screen(s)."
+        if not ui.confirm(
+            "Review SSH access",
+            f"Authorize these keys for {username} and agent?\n{fingerprints}",
+            default=True,
+        ):
+            keys = []
+    while not keys:
+        try:
+            key, fingerprint = profile.public_key(read_public_key())
+            if not ui.graphical or ui.confirm(
+                "Review SSH access",
+                f"Authorize this key for {username} and agent?\n{fingerprint}",
+                default=True,
+            ):
+                keys = [key]
+                print(f"SSH key {fingerprint}")
+        except (OSError, ValueError) as exc:
+            ui.notice("Invalid SSH public key", str(exc))
+    return name, username, "\n".join(keys) + "\n"
+
+
+def fleet_settings(defaults):
+    while True:
+        repository = (
+            ui.ask(
+                "Fleet enrollment",
+                "Fleet GitHub repo (OWNER/REPO, optional)",
+                defaults.get("repository", ""),
+                clearable=True,
+            ).strip()
+            or None
+        )
+        if not repository or profile.REPO.fullmatch(repository):
+            break
+        ui.notice(
+            "Invalid repository", "Use GitHub OWNER/REPO without a URL or credentials."
+        )
+    tokens = defaults.get("github")
+    if tokens:
+        if defaults["repository"] != repository:
+            ui.notice(
+                "GitHub access skipped",
+                "The repository changed. GitHub credentials will not be installed.",
+            )
+            tokens = None
+        else:
+            shared = tokens["agent"] == tokens["enrollment"]
+            mode = (
+                "the same token for enrollment and agents"
+                if shared
+                else "separate enrollment and agent tokens"
+            )
+            if not ui.confirm(
+                "GitHub access",
+                f"Install {mode} for {repository}?\n\n{github_access.WARNING}",
+            ):
+                tokens = None
+    tailscale = ui.confirm(
+        "Network access",
+        "Set up Tailscale and join your tailnet?",
+        default=defaults.get("tailscale", False),
+    )
+    return repository, tokens, tailscale
+
+
+def confirm_plan(
+    disk, layout, repart, name, username, repository, tokens, tailscale, encrypted
+):
+    path = disk["path"]
+    preview = run(
+        *repart,
+        "--dry-run=yes",
+        "--json=short",
+        path,
+        stdout=subprocess.PIPE,
+        env={**os.environ, "SYSTEMD_LOG_LEVEL": "err"},
+    )
+    sizes = {p["label"]: p["raw_size"] for p in json.loads(preview.stdout)}
+    plan = ["Planned partitions"]
+    for p in layout:
+        protection = "  LUKS2" if encrypted and p["mount"] != "/boot" else ""
+        plan.append(
+            f"  {p['mount']:15} {p['fs']:5} {sizes[p['label']] / GIB:6.1f} GiB{protection}"
+        )
+    plan += [
+        f"\nInstall {name} on {path}, {disk['model'] or 'unknown model'!r}, serial {disk['serial']!r}.",
+        "The entire disk will be repartitioned. All data will be lost.",
+        "LUKS2 except /boot. Unlock at each boot."
+        if encrypted
+        else "Disk encryption is OFF.",
+        f"SSH as {username} (sudo with password) and agent.",
+        f"Fleet: {repository or 'unset'}  |  Tailscale: {'enabled' if tailscale else 'off'}",
+        "GitHub access for enrollment and agents: " + ("yes" if tokens else "no"),
+    ]
+    ui.notice("Review the installation", "\n".join(plan))
+    phrase = f"INSTALL {name} {path}"
+    prompt = f"All data on {path} will be lost.\n\nType '{phrase}' to proceed"
+    if ui.ask("Confirm installation", prompt) != phrase:
+        raise ValueError("confirmation did not match, disk untouched")
+
+
+def partition(disk, layout, repart, password):
+    # The passphrase never appears in arguments or regular storage. /run on
+    # the live image is tmpfs, and NamedTemporaryFile creates a 0600 file.
+    with tempfile.NamedTemporaryFile(dir="/run") as secret:
+        if password:
+            secret.write(password)
+            secret.flush()
+            repart = [*repart, f"--key-file={secret.name}"]
+        verify_disk(disk, layout)
+        print("Creating GPT partitions and filesystems…", flush=True)
+        run(
+            *repart,
+            "--dry-run=no",
+            disk["path"],
+            stdout=subprocess.DEVNULL,
+            env={**os.environ, "SYSTEMD_LOG_LEVEL": "warning"},
+        )
+
+
+def install(manifest):
     if (
         os.geteuid()
         or not sys.stdin.isatty()
@@ -274,86 +528,57 @@ def install(target, tailnet_target, source, definitions, layout):
         raise ValueError("restart the USB in UEFI mode")
     print("T3OS Nixed | Blank-disk installation | Ctrl-C cancels before confirmation")
     disk = select_disk()
-    name = input("Fleet hostname: ").strip()
-    if not re.fullmatch(r"[a-z][a-z0-9-]{0,61}[a-z0-9]|[a-z]", name):
-        raise ValueError("use a lowercase DNS label starting with a letter")
-    key = read_public_key()
-    repository = input("Fleet GitHub repo (OWNER/REPO, optional): ").strip() or None
-    if repository and not re.fullmatch(
-        r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repository
-    ):
-        raise ValueError("expected a GitHub OWNER/REPO without a URL or credentials")
-    choice = input("Set up Tailscale and join your tailnet? [y/N] ").strip().lower()
-    if choice not in ("y", "yes", "n", "no", ""):
-        raise ValueError("expected yes or no")
-    tailscale = choice in ("y", "yes")
-    path = disk["path"]
+    defaults = profile.load(ui)
+    name, username, key = identity(defaults, manifest["reservedUsers"])
+    repository, tokens, tailscale = fleet_settings(defaults)
+    encrypted = ui.confirm(
+        "Disk encryption",
+        "Encrypt the system, home and T3 data with LUKS2?\n"
+        "The EFI partition stays unencrypted. You must unlock at the console "
+        "on every boot before SSH works. A lost passphrase cannot be recovered.",
+        default=defaults.get("encrypt", False),
+    )
+    layout = manifest["layout"]
+    mode = "encrypted" if encrypted else "plain"
+    target = manifest["systems"][mode + ("-tailnet" if tailscale else "")]
     repart = [
         "systemd-repart",
         "--no-pager",
         "--empty=require",
         "--seed=random",
-        f"--definitions={definitions}",
+        "--definitions=" + manifest["definitions"][mode],
     ]
-    preview = run(
-        *repart,
-        "--dry-run=yes",
-        "--json=short",
-        path,
-        stdout=subprocess.PIPE,
-        env={**os.environ, "SYSTEMD_LOG_LEVEL": "err"},
+    password = read_passphrase() if encrypted else None
+    confirm_plan(
+        disk, layout, repart, name, username, repository, tokens, tailscale, encrypted
     )
-    sizes = {p["label"]: p["raw_size"] for p in json.loads(preview.stdout)}
-    print("\nPlanned partitions")
-    for p in layout:
-        print(f"  {p['mount']:15} {p['fs']:5} {sizes[p['label']] / GIB:6.1f} GiB")
-    print(
-        f"\nInstall {name} on {path}, {disk['model'] or 'unknown model'!r}, serial {disk['serial']!r}."
-    )
-    print(
-        "The entire disk will be repartitioned without encryption. All data will be lost."
-    )
-    print("The operator's public key will allow SSH as operator and agent.")
-    print(
-        f"Fleet: {repository or 'unset'}  |  Tailscale: {'enabled' if tailscale else 'off'}"
-    )
-    phrase = f"INSTALL {name} {path}"
-    if input(f"Type '{phrase}' to proceed: ") != phrase:
-        raise ValueError("confirmation did not match, disk untouched")
-    verify_disk(disk, layout)
-    print("Creating GPT partitions and filesystems…", flush=True)
-    run(
-        *repart,
-        "--dry-run=no",
-        path,
-        stdout=subprocess.DEVNULL,
-        env={**os.environ, "SYSTEMD_LOG_LEVEL": "warning"},
-    )
-    try:
-        mount_target(disk, layout)
-        install_system(tailnet_target if tailscale else target)
-        personalize(source, name, key, repository, tailscale)
-    finally:
-        if ROOT.is_mount():
-            run("umount", "-R", ROOT)
-    print(
-        f"Installed {name}. Remove the USB and reboot. Connect with ssh operator@{name}.local"
-    )
+    partition(disk, layout, repart, password)
+    with mounted_target(disk, layout, password):
+        del password
+        install_system(target)
+        fingerprints = personalize(name, username, key, repository, tailscale, tokens)
+    message = f"{fingerprints}\n\nInstalled {name}. Remove the USB and reboot.\nConnect with ssh {username}@{name}.local\nRun t3os-manage for host settings."
     if repository:
-        print(
-            f"After GitHub login, preview enrollment in {repository} with t3os-fleet enroll."
-        )
-        print("Run t3os-fleet enroll --publish to open a PR.")
+        message += f"\nPreview enrollment in {repository} with t3os-fleet enroll.\nRun t3os-fleet enroll --publish to open a PR."
+    ui.notice("Installation complete", message)
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(prog="t3os-install", description=__doc__)
+    parser.add_argument("manifest", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--console",
+        action="store_true",
+        help="use line prompts instead of full-screen menus",
+    )
+    args = parser.parse_args()
+    ui = UI(
+        "T3OS Nixed  /  Install  /  Esc to cancel before confirmation",
+        console=args.console,
+    )
     try:
-        install(*map(Path, sys.argv[1:5]), json.loads(Path(sys.argv[5]).read_text()))
-    except (
-        ValueError,
-        subprocess.CalledProcessError,
-        OSError,
-        EOFError,
-        KeyboardInterrupt,
-    ) as exc:
+        install(json.loads(args.manifest.read_text()))
+    except (Cancelled, EOFError, KeyboardInterrupt):
+        sys.exit("Installation stopped.")
+    except (ValueError, subprocess.CalledProcessError, OSError) as exc:
         sys.exit(f"Installation stopped. {exc}")

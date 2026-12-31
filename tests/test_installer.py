@@ -30,6 +30,35 @@ def disk(**overrides):
 
 
 class Installer(unittest.TestCase):
+    def test_required_username_retries_invalid_and_reserved_names(self):
+        invalid = [
+            "",
+            "   ",
+            "root",
+            "agent",
+            "sshd",
+            "nixbld42",
+            "-bad",
+            "dev name",
+            "0dev",
+            "UPPER",
+            "à",
+            "a" * 32,
+            "a;id",
+            "../x",
+        ]
+        with (
+            patch("builtins.input", side_effect=[*invalid, "dev-1_two"]) as prompt,
+            redirect_stdout(StringIO()),
+        ):
+            self.assertEqual(
+                install.read_username(["root", "agent", "sshd"]), "dev-1_two"
+            )
+            self.assertEqual(prompt.call_count, len(invalid) + 1)
+        for login in ("a", "a" * 31, "mira"):
+            with patch("builtins.input", return_value=login):
+                self.assertEqual(install.read_username([]), login)
+
     def test_only_eligible_whole_devices(self):
         self.assertIsNone(install.ineligible(disk()))
         self.assertIsNone(install.ineligible(disk(path="/dev/vda", tran="virtio")))

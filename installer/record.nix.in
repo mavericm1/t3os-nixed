@@ -4,8 +4,9 @@
   imports = [ ./hardware-configuration.nix ./machine.nix ];
   services.tailscale.enable = lib.mkDefault @tailscale@;
   t3os.fleet.repository = lib.mkDefault @repository@;
-  users.users.operator.openssh.authorizedKeys.keyFiles = [ ./operator.pub ];
-  users.users.${config.t3os.user}.openssh.authorizedKeys.keyFiles = [ ./operator.pub ];
+  t3os.adminUser = @username@;
+  users.users.${config.t3os.adminUser}.openssh.authorizedKeys.keyFiles = [ ./admin.pub ];
+  users.users.${config.t3os.user}.openssh.authorizedKeys.keyFiles = [ ./admin.pub ];
 
   # The age identity was generated locally during installation. Only age.pub travels.
   sops.age.keyFile = "/var/lib/sops-nix/key.txt";

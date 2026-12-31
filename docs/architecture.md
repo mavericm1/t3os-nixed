@@ -14,10 +14,10 @@ can be rebuilt from a reviewed repository.
 T3OS Nixed flake
   ├── portable package ── Nix shell, profile or Home Manager
   ├── host module ── agent account, instructions and T3 Code user unit
-  │     └── appliance module ── operator, networking and workstation policy
-  │           ├── live image ── two prebuilt first-boot systems
+  │     └── appliance module ── administrator, network, desktop and host policy
+  │           ├── live image ── four prebuilt first-boot systems
   │           └── mkFleet ── sops-nix + common modules + each host module
-  └── fleet tools ── public enrollment, settings PRs, updates and SOPS
+  └── management menu ── media, enrollment, settings PRs, updates and SOPS
 
 Machine ── public hardware and recipients ──> enrollment PR
 Agent ── restricted settings or input refresh ──> review PR
@@ -30,10 +30,15 @@ Operator ── reviewed fleet commit ──> one NixOS generation per target
 * A [source allowlist](../nix/source.nix) makes a small local input for
   air-gapped installation and unpublished fleets. Do not put secrets or
   private inventory inside the distribution source directories.
-* The [live system](../installer/live.nix) contains two closures from the
-  same appliance configuration, with Tailscale off and on. Most store
-  paths are shared. No network build, credential or hardware-specific
-  target derivation is required to install.
+* The [live system](../installer/live.nix) contains all four combinations
+  of Tailscale and LUKS2, sharing common Nix store paths. No network build,
+  GitHub credential or hardware-specific target derivation is required to
+  install. The [release workflow](../.github/workflows/release.yml)
+  publishes the generic ISO in verified parts.
+* The [private image builder](../installer/customize.py) adds an allowlisted
+  profile outside the Nix store. GitHub access requires a passphrase-sealed
+  profile. The installed host stores the accepted tokens as local SOPS
+  ciphertext under its own age identity. Only public records go to the fleet.
 * The [installer](../installer/install.py) uses the chosen closure for a
   generic first boot. It records hardware and public identity locally.
   The fleet receives that record through a PR. A reviewed rebuild takes
@@ -41,15 +46,17 @@ Operator ── reviewed fleet commit ──> one NixOS generation per target
 * The [fleet library](../nix/fleet.nix) is usable without the template.
   Pass modules in `common`, a hostname-to-module attribute set in `hosts`
   and optional `specialArgs`. The [starter](../templates/fleet/flake.nix)
-  adds directory discovery and restricted JSON settings for agent proposals.
+  adds directory discovery, administrator preferences and restricted JSON
+  settings for agent proposals. The [menu](../installer/manage.py) calls the
+  same installer media and fleet tools as the command line.
 
 ## What replaces Ubuntu
 
 | Upstream responsibility | NixOS implementation and scope |
 | --- | --- |
 | Ubuntu Server download, squashfs package layer and custom GRUB entry | NixOS minimal installer module, Nix store closures and a hybrid ISO built by `nix build .#iso`. The install path requires UEFI. |
-| Subiquity autoinstall, cloud-init, early and late scripts | A console wizard with exact confirmation, `systemd-repart`, `nixos-install --system` and `nixos-generate-config`. No unattended wipe path. |
-| Custom ISO per user, password hash, keys and network credentials | Reusable media. Keys and local credentials are generated or entered on the target. Public records can be reviewed after installation. |
+| Subiquity autoinstall, cloud-init, early and late scripts | A terminal wizard with exact confirmation, `systemd-repart`, `nixos-install --system` and `nixos-generate-config`. No unattended wipe path. |
+| Custom ISO per user, password hash, keys and network credentials | Reusable generic media or [private presets](custom-iso.md). Choose the login and local password at install time. GitHub access and tailnet login are separate choices. |
 | APT sources, dpkg, PPAs, release layer, snap removal, kdump exclusions | Pinned Nixpkgs packages and NixOS options. No APT, snapd or Ubuntu service cleanup. GitHub CLI and Tailscale come from Nixpkgs. |
 | Kernel repository, firmware, GRUB maintenance, needrestart and unattended app upgrades | NixOS kernel and redistributable firmware, systemd-boot, limited boot entries, reviewed input refreshes and generation rollback. Hardware-specific quirks belong in host modules. |
 | Privileged first-boot package downloads and passwordless sudo | Prebuilt tools, direct commands, `nix run`, `nix shell` and project `nix develop`. A separate human operator supplies the sudo password. |
@@ -58,10 +65,10 @@ Operator ── reviewed fleet commit ──> one NixOS generation per target
 | Node managers, pnpm, Bun, Vite+, Python, pip, Go, Rust and build-essential | Node, pnpm, Python and uv in the portable set. Bun, Go, Rust, Cargo, GCC, Make and pkg-config on the appliance. Use a project flake or lockfile for alternate runtimes, Vite+, Pillow and other dependencies. |
 | Git, git-lfs, gh, fd-find, ripgrep, jq, tmux and developer utilities | Portable CLI tools plus appliance packages for profiling, media, DNS, Git inspection and usage reporting. See the actual [package lists](../nix/tools/default.nix). |
 | Chrome apt repo, Playwright library lists, fonts and Ubuntu sandbox exceptions | Nixpkgs Chromium and its dependency closure. Keep sandboxing on. Pin Playwright and compatible browser builds in the project dev shell. |
-| Per-agent desktops, screen sharing and GUI hooks | `t3os screen` creates an isolated Xvfb display. `--share` adds Openbox and TigerVNC through an account-private Unix socket. Upstream persistent spaces, desktop MCP tools and themed panel remain future work. |
+| Per-agent desktops, screen sharing and GUI hooks | `t3os screen` creates a temporary Xvfb display. `--share` adds Openbox and TigerVNC through an account-private Unix socket. [Sunshine and Moonlight](streaming.md) provide an on-demand agent desktop, audio and app shortcuts. |
 | Netplan, networkd dispatcher, Avahi, chrony and Wi-Fi hooks | NetworkManager with Wi-Fi power saving disabled on the appliance, Avahi discovery and NixOS time synchronization. Hardware-specific Wi-Fi fixes stay local to each host. |
 | SSH drop-ins, nftables rules and Tailscale join scripts | Key-only SSH, NixOS firewall and optional target-specific Tailscale login. T3 binds loopback. LAN and tailnet clients use explicit forwarding or reviewed firewall rules. |
-| XFS workspace and separate T3 data, disk-backed temporary space | XFS home and T3 volumes, ext4 root, disk-backed `/tmp` and compressed zram swap. Worktrees and caches on home can share blocks. |
+| XFS workspace and separate T3 data, disk-backed temporary space | XFS home and T3 volumes, ext4 root, disk-backed `/tmp` and compressed zram swap. LUKS2 is optional for all three data volumes. |
 | Login limits, inotify, sleep prevention, panic and watchdog units | PAM and systemd file descriptor limits, NixOS watcher and map-count defaults, logind and sleep settings, panic reboot and systemd watchdog when hardware supports it. No custom connectivity reboot loop. |
 | Desktop installer, laptop battery cap, CPU policy, vendor drivers and console artwork | Portable Nix for existing desktops. Use explicit hardware roles for battery, CPU and vendor workarounds. The live console uses standard NixOS tools. |
 | Installation ping and remote access helpers | No project install ping. Managed T3 Code telemetry is disabled through its environment. Third-party tools and network services have their own behavior. |
@@ -70,6 +77,11 @@ The hosted GitHub Actions runner uses Ubuntu to run Nix checks. The boot
 media and installed operating system are built entirely from NixOS modules.
 
 ## Private and shared screens
+
+For an ongoing shared workspace, start [Sunshine](streaming.md) in
+`t3os-manage` and connect with Moonlight. `t3os desktop COMMAND` opens
+an app in that workspace. The service owns a dedicated display, runs as
+the agent and can be stopped independently of T3 Code.
 
 On Linux, `t3os screen COMMAND` creates a private 1440×900 display for the
 lifetime of a command. There is no global `DISPLAY`. For several commands
@@ -110,7 +122,7 @@ application ends sharing and removes the remote socket.
 | --- | --- |
 | Several machine types | Add small role modules for builders, GPU machines or laptops. Keep generated hardware and state versions host-specific. |
 | Larger rollouts | Use a trusted deployment controller with canary groups, explicit health checks and rollback. Prefer pull-based activation for machines behind NAT. |
-| Stronger protection against physical theft | Add a separately tested LUKS layout and choose between attended unlock and hardware-backed unlock. Design recovery before enabling unattended boots. |
+| Unattended encrypted reboots | Evaluate hardware-backed unlock, boot integrity and recovery on the target hardware. Current LUKS2 installs require console access. |
 | Higher availability on unreliable networks | Monitor network health first. Bound retries and test recovery per hardware model before enabling automatic resets. |
-| Long-lived agent desktops | Add per-session systemd user scopes, bounded memory and idle cleanup around the current private display backend. |
+| Several simultaneous desktops | Add separate systemd scopes and displays, memory limits and idle cleanup. The current Sunshine host has one shared agent display. |
 | Strict isolation between agents | Run separate accounts, VMs or separate machines. A shared account gives its projects access to the same files and credentials. |

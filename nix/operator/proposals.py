@@ -14,12 +14,14 @@ RECORD_FILES = (
     "default.nix",
     "hardware-configuration.nix",
     "machine.nix",
-    "operator.pub",
+    "admin.pub",
     "age.pub",
 )
 REPO = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 HOST = re.compile(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 AGENT = Path("/etc/t3os/agent")
+INSTALL_REPO = Path("/etc/t3os/enroll-repository")
+GITHUB = Path("/run/t3os-github")
 
 
 def is_agent():
@@ -65,7 +67,10 @@ def configured_repo():
             "Set t3os.fleet.repository or configure ~/.config/t3os/fleet.json."
         )
     data = json.loads(path.read_text())
-    return data["repository"], data.get("baseBranch", "main"), data.get("tokenFile")
+    token = data.get("tokenFile")
+    if not token and is_agent() and (GITHUB / "agent").is_file():
+        token = GITHUB / "agent"
+    return data["repository"], data.get("baseBranch", "main"), token
 
 
 def github_env(token_file):
@@ -313,20 +318,36 @@ def submit(args):
 
 def enroll(args):
     if not args.repo:
-        path = Path("/etc/t3os/enroll-repository")
-        if not path.exists():
+        if not INSTALL_REPO.exists():
             raise ValueError(
                 "Provide the fleet repository, e.g. t3os-fleet enroll OWNER/REPO."
             )
-        args.repo = path.read_text().strip()
+        args.repo = INSTALL_REPO.read_text().strip()
     name = args.host or socket.gethostname()
     if not HOST.fullmatch(name):
         raise ValueError("Use the hostname selected during installation.")
-    if args.address and not args.host:
-        raise ValueError("--address needs a remote hostname.")
+    if (args.address is not None or args.user is not None) and not args.host:
+        raise ValueError("--address and --user require a remote hostname.")
+    if args.user is not None and (
+        not re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", args.user)
+        or args.user in ("root", "agent")
+        or args.user.startswith("nixbld")
+    ):
+        raise ValueError("Use the human username selected during installation.")
     if args.address and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]*", args.address):
         raise ValueError("Expected a hostname or IP address.")
-    checkout(args.repo, args.base, "enroll-" + name)
+    remote = args.address or name + ".local"
+    if args.user:
+        remote = f"{args.user}@{remote}"
+    token = None
+    if (
+        not args.host
+        and INSTALL_REPO.is_file()
+        and args.repo == INSTALL_REPO.read_text().strip()
+        and (GITHUB / "enrollment").is_file()
+    ):
+        token = GITHUB / "enrollment"
+    checkout(args.repo, args.base, "enroll-" + name, token_file=token)
     destination = Path("hosts", name)
     if (
         destination.exists()
@@ -340,7 +361,6 @@ def enroll(args):
     for filename in RECORD_FILES:
         source = Path("/etc/nixos/hosts", name, filename)
         if args.host:
-            remote = "operator@" + (args.address or name + ".local")
             data = run(
                 "ssh", "-T", remote, "cat", str(source), stdout=subprocess.PIPE
             ).stdout
@@ -349,7 +369,7 @@ def enroll(args):
         if not data.strip() or "PRIVATE KEY" in data or "AGE-SECRET-KEY-" in data:
             raise ValueError(f"Refusing invalid enrollment file {filename}")
         (destination / filename).write_text(data)
-    run("ssh-keygen", "-lf", destination / "operator.pub")
+    run("ssh-keygen", "-lf", destination / "admin.pub")
     recipient = (destination / "age.pub").read_text().strip()
     if not re.fullmatch(r"age1[a-z0-9]+", recipient):
         raise ValueError("Invalid host age recipient.")
@@ -370,7 +390,8 @@ def enroll(args):
         args.base,
         title,
         f"Add the public machine record for `{name}`.\n\n"
-        f"Verify the operator key, disk UUIDs and age recipient before approving.\n\n"
+        f"Verify the username, SSH key, disk UUIDs and age recipient before approving.\n\n"
         f"age.pub SHA-256: {fingerprint}\n\nNo deployment was requested.",
         required_host=name,
+        token_file=token,
     )

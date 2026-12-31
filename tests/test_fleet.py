@@ -11,10 +11,12 @@ from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nix/operator"))
+sys.path.insert(0, str(ROOT / "installer"))
+import fleet_preferences
 import proposals
 import secret_files
 import updates
@@ -112,7 +114,7 @@ class Fleet(unittest.TestCase):
             self.prs.append((args, kwargs["input"]))
             return
         if args[0] == "ssh":
-            self.assertEqual(args[:4], ("ssh", "-T", "operator@atlas.local", "cat"))
+            self.assertEqual(args[:4], ("ssh", "-T", self.endpoint, "cat"))
             file = Path(args[4]).name
             self.downloads.append(file)
             return SimpleNamespace(stdout=(self.record / file).read_text())
@@ -120,7 +122,11 @@ class Fleet(unittest.TestCase):
 
     def machine(self, path):
         path.mkdir(exist_ok=True)
-        record = (ROOT / "installer/record.nix.in").read_text()
+        record = (
+            (ROOT / "installer/record.nix.in")
+            .read_text()
+            .replace("@username@", '"mira"')
+        )
         (path / "default.nix").write_text(
             record.replace("@tailscale@", "false").replace(
                 "@repository@", json.dumps(REPO)
@@ -138,7 +144,7 @@ class Fleet(unittest.TestCase):
         )
         key = self.record.parent / f"{path.name}-ssh"
         run("ssh-keygen", "-q", "-t", "ed25519", "-f", key, "-N", "")
-        shutil.copyfile(key.with_suffix(".pub"), path / "operator.pub")
+        shutil.copyfile(key.with_suffix(".pub"), path / "admin.pub")
         self.recipient(path, "machine")
 
     def recipient(self, path, name):
@@ -151,6 +157,16 @@ class Fleet(unittest.TestCase):
         # Only the disposable bare test remote is ever advanced.
         run("git", "push", "-q", self.remote, "HEAD:refs/heads/main")
 
+    def test_invalid_remote_login(self):
+        for login in ("", "root", "agent", "-o", "dev@other", "nixbld2", "x" * 32):
+            with (
+                self.subTest(login=login),
+                self.assertRaisesRegex(ValueError, "username"),
+            ):
+                proposals.enroll(
+                    SimpleNamespace(repo=REPO, host="atlas", address=None, user=login)
+                )
+
     def test_enrollment_and_proposal(self):
         if REAL_NIX:
             self.machine(self.root / "hosts/umbra")
@@ -159,12 +175,15 @@ class Fleet(unittest.TestCase):
         self.machine(self.record)
         (self.record / "key.txt").write_text("must not be read")
         args = SimpleNamespace(
-            repo=REPO, host="atlas", address=None, base="main", publish=False
+            repo=REPO, host="atlas", address=None, user=None, base="main", publish=False
         )
+        self.endpoint = "atlas.local"
         proposals.enroll(args)
         self.assertCountEqual(self.downloads, proposals.RECORD_FILES)
         self.assertFalse(self.prs or self.pushes)
         args.publish = True
+        args.user = "mira"
+        self.endpoint = "mira@atlas.local"
         proposals.enroll(args)
         self.assertEqual(len(self.prs), 1)
         self.assertIn("age.pub SHA-256", self.prs[0][1])
@@ -200,11 +219,67 @@ class Fleet(unittest.TestCase):
             )
             self.assertEqual(count, "1048576")
 
+    def test_operator_settings_proposal(self):
+        self.machine(self.root / "hosts/atlas")
+        self.base = commit("Add a host")
+        self.accept_test_branch()
+        ui = Mock()
+        ui.choose.side_effect = [
+            "atlas",
+            "t3Code",
+            "interfaces",
+            "resolution",
+            "1600x900",
+            "Review",
+        ]
+        ui.ask.return_value = "tailscale0 enp1s0"
+        ui.confirm.return_value = True
+        expected = {
+            "t3Code": False,
+            "interfaces": ["tailscale0", "enp1s0"],
+            "resolution": "1600x900",
+        }
+        if not REAL_NIX:
+            self.enterContext(
+                patch.object(
+                    fleet_preferences,
+                    "current",
+                    side_effect=[
+                        {
+                            "t3Code": True,
+                            "tailscale": False,
+                            "resolution": "1920x1080",
+                            "streaming": True,
+                            "autoStart": False,
+                            "interfaces": ["tailscale0"],
+                        },
+                        expected,
+                    ],
+                )
+            )
+        with patch("builtins.input", return_value=""):
+            fleet_preferences.configure(ui, REPO, "main")
+        self.assertEqual(len(self.prs), 1)
+        self.assertEqual(Path.cwd(), self.root)
+        head = self.pushes[0].split(":")[0]
+        data = output(
+            "git",
+            "--git-dir",
+            self.remote,
+            "show",
+            f"{head}:hosts/atlas/preferences.json",
+        )
+        self.assertEqual(json.loads(data), expected)
+        self.assertEqual(
+            output("git", "--git-dir", self.remote, "rev-parse", "main"), self.base
+        )
+
     def test_frozen_files_and_git_history(self):
         proposals.checkout(REPO, "main", "limits", agent=True)
         for name in (
             "AGENTS.md",
             "scripts/configure.sh",
+            "hosts/atlas/preferences.json",
             "settings/hosts/atlas.nix",
             "flake.lock",
             ".github/workflows/other.yml",

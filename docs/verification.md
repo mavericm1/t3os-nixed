@@ -9,17 +9,19 @@ nix flake check --all-systems --no-build --no-update-lock-file \
 nix run .#test-fleet
 nix run .#test-iso
 nix run .#test-iso -- --tailscale
+nix run .#test-iso -- --personalized --tailscale
 ```
 
 * [Module checks](../tests/modules.nix) cover disabled and enabled imports,
   appliance access policy, loopback binding, version pinning and mixed
   architecture inventory. The native flake checks also exercise the tool
   profile, installer safety gates, Tailscale failure cleanup, updater
-  behavior, Git policy and encryption. Nix's shell builders run ShellCheck.
+  behavior, Git policy, ISO manifests, SSH presets and local SOPS credential
+  storage. Nix's shell builders run ShellCheck.
 * [Fleet integration tests](../tests/test_fleet.py) use disposable local Git
   repositories, a real two-host Nix evaluation, SOPS and throwaway age
   recipients. They exercise the enrollment preview, proposal branches,
-  invalid changes, recipient rotation, snapshot updates, migration to a
+  administrator preferences, invalid changes, recipient rotation, snapshot updates, migration to a
   Git input and a lockfile-only update. GitHub and remote record reads are
   simulated. No real pull request or login is needed.
 * [USB acceptance tests](../tests/usb.py) require x86-64 Linux with access
@@ -29,9 +31,38 @@ nix run .#test-iso -- --tailscale
   rejects the USB, cancels once, confirms the actual test install and then
   refuses the used disk. The second boot omits USB and restricts networking
   to local SSH forwarding. The test compares the console host key to SSH,
-  checks both accounts, frozen instructions, writable project state, direct
-  and offline Nix commands, disk layout, local flake evaluation, Tailscale
-  selection and a temporary display over SSH.
+  checks that the chosen username matches the fleet record, verifies sudo
+  with the supplied password and checks agent isolation, frozen instructions,
+  writable project state, direct and offline Nix commands, disk layout,
+  local flake evaluation, Tailscale selection, Sunshine startup and shutdown,
+  Moonlight availability and a separate temporary display over SSH.
+* `--personalized` builds a private copy with disposable keys and a
+  synthetic GitHub credential. It drives the full-screen installer at 80×24,
+  unlocks the profile, installs with LUKS2 and types one passphrase at
+  the next boot. It checks all three encrypted volumes, the generated LUKS
+  UUIDs, role-specific credential files and a local `gh` invocation. No
+  GitHub token or live tailnet is required.
+
+## Publish a generic ISO
+
+Run [Release live ISO](../.github/workflows/release.yml) from the Actions tab
+on `main` with an unused version such as `v0.1.0-alpha.1`. Alternatively,
+push a reviewed `vMAJOR.MINOR.PATCH` tag. A suffix such as `-rc.1` marks
+the release as a prerelease. The manual run creates the tag only at
+publication. A regular push to `main` leaves releases unchanged.
+
+The build job has read-only repository access. It checks the flake and
+fleet, builds the generic ISO, runs the offline installation when KVM
+is available, then [packages and verifies](../.github/package-iso.sh) the
+numbered parts. A separate publication job checks the artifact and hashes
+again before publishing with the workflow token. It has no private image
+inputs. Never add a personal profile, SSH private key or fleet token to
+the release job.
+
+To verify the public assets, use an empty directory and [download the
+release](installer.md#download-or-build-the-iso), then pass its absolute
+path to `nix run .#test-iso -- --iso /path/to/t3os-nixed-x86_64-linux.iso`
+from this checkout.
 
 ## Further release checks
 

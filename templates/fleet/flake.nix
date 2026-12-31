@@ -20,6 +20,7 @@
             value.imports = [
               (./hosts + "/${name}")
               (import ./settings.nix name)
+              (import ./preferences.nix name)
             ];
           }) names
         );

@@ -25,6 +25,9 @@ def main():
         "host", nargs="?", help="remote hostname, omit on the newly installed box"
     )
     enroll.add_argument("--address", help="SSH destination instead of HOST.local")
+    enroll.add_argument(
+        "--user", help="login chosen during install, defaults to your SSH configuration"
+    )
     enroll.add_argument("--base", default="main", help="fleet branch, default main")
     enroll.add_argument(
         "--publish",

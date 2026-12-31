@@ -205,7 +205,7 @@ test "$(readlink -f /run/current-system)" = "$expected" && echo "Running the rev
 | Change a single VM | **Fleet → Configure** opens a PR for `hosts/<hostname>/preferences.json`. |
 | Change shared policy | Edit `common.nix` on a review branch. Put machine-specific Nix in `hosts/<hostname>/default.nix`. |
 | Refresh the OS and its pinned inputs | **Fleet → Update** previews the change and offers a PR. The CLI is `t3os-fleet update`, then `t3os-fleet update --publish`. |
-| Approve an update with one GitHub login | On your trusted workstation, use [Fleet → Signing](signed-deployments.md). After setup and bootstrap, run `t3os-fleet approve atlas` for each reviewed merge. |
+| Approve an update with one GitHub login | Use [Fleet → Signing](signed-deployments.md) on a trusted workstation. After bootstrap, [preview and sign the merged revision](signed-deployments.md#approve-a-merged-change) for one host or the fleet. |
 | Update the T3 Code application | Use **Host → T3Code**. Its [native updater](updates.md#t3-code-application) is independent of NixOS deployment. |
 | Add a VM | Reuse the same private repo. Enroll the new hostname and repeat step 4 on that VM. |
 

@@ -17,12 +17,12 @@ configuration differences. Deployments start in manual mode. After one
 trusted setup, individual machines can [pull approved merges](docs/deployment.md)
 for a live trial or their next boot.
 
-**Running a private fleet on one GitHub account?** Use
-[SSH-signed approvals](docs/signed-deployments.md). From a trusted workstation,
-choose **Fleet → Signing**. Setup prepares one PR with the public key and a
-SOPS-encrypted reader. After the first boot, `t3os-fleet approve atlas`
-authorizes a checked merge for just Atlas. Use `--all` to sign for the
-current inventory. Only the workstation needs the private signing key.
+**Running a private fleet on one GitHub account?** See the
+[SSH deployment diagram](docs/signed-deployments.md#how-a-change-reaches-a-host).
+Choose **Fleet → Signing** on a trusted workstation to set up a public key
+and a SOPS-encrypted reader for each host. Keep the private key on that
+workstation. After setup, [preview and sign a checked merge](docs/signed-deployments.md#approve-a-merged-change)
+for one host, then extend the same revision to the fleet with `--all`.
 
 ## Pick a starting point
 
@@ -70,6 +70,7 @@ nix shell github:mavericm1/t3os-nixed#portable
 | Enter a dev shell | `nix develop` |
 | [Create a private fleet and understand the arguments](docs/fleet.md#what-the-initializer-arguments-mean) | `nix run .#init-fleet -- ../my-fleet https://github.com/example-org/my-fleet github:mavericm1/t3os-nixed` |
 | [Prepare signed deployments](docs/signed-deployments.md) | `nix run .#fleet -- setup-signing atlas --repo example-org/my-fleet` |
+| [Preview an approval](docs/signed-deployments.md#approve-a-merged-change) after setup | `nix run .#fleet -- approve atlas --preview` or `nix run .#fleet -- approve --all --preview` |
 | Build the live USB image | `nix build .#iso --out-link result-iso` |
 | Launch TigerVNC Viewer or Moonlight | `nix run .#vncviewer` or `nix run .#moonlight` |
 | List Linux display adapters and test VA-API encoding | `nix run .#hardware -- --check` |

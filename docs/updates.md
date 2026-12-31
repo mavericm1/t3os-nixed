@@ -109,11 +109,18 @@ tag. The GitHub credential used to propose changes does not automatically
 authorize Nix to fetch private flake inputs. Configure private input access
 on trusted builders separately, or retain the local snapshot.
 
+## Deploy the reviewed update
+
+Review the source and lockfile together. Wait for fleet checks and merge
+the PR. For SSH deployments, [preview and sign the merged revision](signed-deployments.md#approve-a-merged-change)
+for one test host. Verify that host before [signing the same revision for the fleet](signed-deployments.md#roll-out-to-all-hosts).
+For manual deployments, [deploy one host](fleet.md#deploy-one-reviewed-host)
+and check it before updating the rest.
+
 ## Rollback
 
-Review source and lock changes together. After approval, [deploy one host](fleet.md#deploy-one-reviewed-host)
-and check it before updating the rest. To recover, choose a previous
-generation in systemd-boot, or run `sudo nixos-rebuild switch --rollback`
-on the machine as the operator. Revert the source PR to keep the next
-deployment consistent. Keep known-good generations until the rollout
-finishes. Back up mutable data and handle credential revocation separately.
+To recover, choose a previous generation in systemd-boot, or run
+`sudo nixos-rebuild switch --rollback` on the machine as the operator.
+Revert the source PR to keep the next deployment consistent. Keep known-good
+generations until the rollout finishes. Back up mutable data and handle
+credential revocation separately.

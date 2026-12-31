@@ -13,6 +13,31 @@ path. You can preset a username, hostname, fleet repository, SSH public
 keys, Tailscale and LUKS2. Leave the hostname blank to reuse the media
 for multiple machines. Give every machine a different hostname.
 
+Paste the fleet's GitHub URL, such as `https://github.com/example-org/my-fleet`.
+For each key, paste one `ssh-ed25519 …` public key line or enter a path
+such as `~/.ssh/id_ed25519.pub`. You can mix the two methods. Check the
+fingerprint and choose whether to add another key. Never paste a private key.
+
+## Update an existing private ISO
+
+The **base ISO supplies the installer**. Changing the management tool alone
+leaves the installer on previously written media unchanged. To pick up the
+VirtIO SCSI and disk selection fixes, use a generic image from
+`v0.1.0-alpha.2` or later, or leave the base field blank for a fresh build.
+
+Choose **ISO → Refresh**, select your existing private ISO, then choose the
+new generic base and a new output filename. Only the install profile is
+carried over. Encrypted credentials stay encrypted with the same passphrase.
+They are authenticated and validated at installation. The original file
+stays untouched. Boot the new file in your VM or write it to USB.
+
+```sh
+nix run github:mavericm1/t3os-nixed#custom-iso -- \
+  --profile-from ./t3os-nixed-private.iso \
+  --iso ./t3os-nixed-x86_64-linux.iso \
+  --output ./t3os-nixed-refreshed.iso
+```
+
 ## From the command line
 
 This example prompts privately for one GitHub token for both local enrollment
@@ -22,7 +47,7 @@ to include public defaults only.
 ```sh
 nix run github:mavericm1/t3os-nixed#custom-iso -- \
   --iso ./t3os-nixed-x86_64-linux.iso \
-  --username mira --repo example-org/my-fleet \
+  --username mira --repo https://github.com/example-org/my-fleet \
   --ssh-key ~/.ssh/id_ed25519.pub \
   --tailscale --encrypt --github \
   --output ./t3os-nixed-private.iso
@@ -32,8 +57,9 @@ nix run github:mavericm1/t3os-nixed#custom-iso -- \
 | --- | --- |
 | `--iso PATH` | Use an existing generic ISO. Omit to build from the locked flake. |
 | `--username NAME`, `--hostname HOST` | Pre-fill editable human login and fleet hostname. |
-| `--repo OWNER/REPO` | Set the private fleet. Required for GitHub provisioning. |
-| `--ssh-key FILE.pub` | Repeat for up to 16 OpenSSH Ed25519 public keys. Comments and duplicate keys are removed. These authorize both the administrator and `agent`. |
+| `--profile-from PRIVATE.iso` | Reuse just the existing profile. Omit new settings and token options. |
+| `--repo URL` | Set the private fleet. GitHub clone addresses and `OWNER/REPO` also work. Required for GitHub provisioning. |
+| `--ssh-key FILE.pub` or `--ssh-key "ssh-ed25519 …"` | Repeat for up to 16 OpenSSH Ed25519 public keys. Comments and duplicate keys are removed. These authorize both the administrator and `agent`. |
 | `--encrypt`, `--no-encrypt` | Suggest the disk encryption choice. Choose the passphrase at installation. |
 | `--tailscale`, `--no-tailscale` | Suggest joining a tailnet. Login and approval remain interactive. |
 | `--github` | Ask for one token usable for enrollment and agent GitHub operations. |
@@ -55,11 +81,12 @@ input. Flash the **complete** private ISO with a raw USB image writer.
 
 ## What the installer asks
 
-Unlock a protected profile at the live console after selecting a blank disk.
+Unlock a protected profile at the live console after selecting the target disk.
 Check the administrator name, SSH key fingerprints and fleet. The wizard
 asks separately whether to install the GitHub credentials. Declining or
 changing the repository skips them. Confirm Tailscale and disk encryption,
-review the partition plan and type the exact installation phrase.
+review the partition plan and type the exact erase phrase. **This replaces
+all partitions on the selected disk.**
 
 A profile cannot name the target disk, authorize a wipe, supply login or
 disk passwords, run scripts, carry private SSH keys or bypass confirmation.

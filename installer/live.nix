@@ -102,7 +102,7 @@ in
   services.getty.helpLine = lib.mkForce ''
     T3OS Nixed | Live USB
     Try the tools with 't3os doctor' or read 't3os guide'.
-    Run 'sudo t3os-install' to install to a blank internal disk (UEFI).
+    Run 'sudo t3os-install' to choose a disk (UEFI). Confirming erases it.
     Booting alone does not install anything. SSH is disabled on this USB.
   '';
 }

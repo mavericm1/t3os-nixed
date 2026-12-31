@@ -15,10 +15,12 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "installer"))
 sys.path.insert(0, str(ROOT / "nix/operator"))
+import customize
 import fleet_preferences
 import github_access
 import install
 import install_profile as profile
+import manage
 import proposals
 from ui import UI
 
@@ -34,26 +36,27 @@ class Profiles(unittest.TestCase):
             "encrypt": True,
         }
 
+    def new_key(self, name):
+        key = self.root / name
+        subprocess.run(
+            [
+                "ssh-keygen",
+                "-q",
+                "-t",
+                "ed25519",
+                "-f",
+                key,
+                "-C",
+                "omit-this",
+                "-N",
+                "",
+            ],
+            check=True,
+        )
+        return key.with_suffix(".pub").read_text().strip()
+
     def test_public_profile_and_multiple_scrubbed_keys(self):
-        keys = []
-        for name in ("first", "second"):
-            key = self.root / name
-            subprocess.run(
-                [
-                    "ssh-keygen",
-                    "-q",
-                    "-t",
-                    "ed25519",
-                    "-f",
-                    key,
-                    "-C",
-                    "omit-this",
-                    "-N",
-                    "",
-                ],
-                check=True,
-            )
-            keys.append(key.with_suffix(".pub").read_text().strip())
+        keys = [self.new_key("first"), self.new_key("second")]
         path = self.root / profile.PROFILE
         profile.save({**self.data, "sshKeys": [*keys, keys[0]]}, path)
         self.assertNotIn("omit-this", path.read_text())
@@ -61,6 +64,76 @@ class Profiles(unittest.TestCase):
         self.assertEqual(len(loaded["sshKeys"]), 2)
         self.assertTrue(loaded["encrypt"])
         self.assertEqual(loaded["username"], "kai")
+
+    def test_private_iso_menu_accepts_paste_and_file_without_losing_defaults(self):
+        keys = [self.new_key("pasted"), self.new_key("from file")]
+        ui = Mock()
+        ui.ask.side_effect = [
+            "",
+            str(self.root / "private.iso"),
+            "kai",
+            "atlas",
+            "https://example.org/demo/fleet",
+            "https://github.com/demo/fleet.git/",
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            str(self.root / "missing.pub"),
+            keys[0],
+            str(self.root / "from file.pub"),
+        ]
+        ui.confirm.side_effect = [True, False, True, False, False, True]
+        with (
+            patch.object(manage.customize, "personalize") as build,
+            patch.object(manage, "review"),
+        ):
+            manage.private_iso(ui)
+        data = build.call_args.args[0]
+        self.assertEqual(data["repository"], "demo/fleet")
+        self.assertEqual(data["username"], "kai")
+        self.assertEqual(
+            data["sshKeys"], [key.removesuffix(" omit-this") for key in keys]
+        )
+        self.assertEqual(ui.notice.call_count, 3)
+        self.assertNotIn("PRIVATE KEY", str(ui.notice.call_args_list))
+
+    def test_repository_inputs_only_allow_github_repository_roots(self):
+        for text in (
+            "Example/team.fleet",
+            "https://github.com/Example/team.fleet/",
+            "  https://github.com/Example/team.fleet.git  ",
+            "github.com/Example/team.fleet",
+            "git@github.com:Example/team.fleet.git",
+            "ssh://git@github.com/Example/team.fleet.git",
+        ):
+            with (
+                self.subTest(text=text),
+                patch.object(manage, "repository", return_value=""),
+            ):
+                ui = Mock()
+                ui.ask.side_effect = [text]
+                self.assertEqual(manage.ask_repo(ui), "Example/team.fleet")
+        for text in (
+            "",
+            "demo",
+            "https://github.com.evil/demo/team",
+            "https://user@github.com/demo/team",
+            "https://github.com/demo/team/tree/main",
+            "https://github.com/demo/team?key=1",
+            "https://github.com/demo/team#fragment",
+            "git@other.net:demo/team.git",
+            "https://github.com/demo/..",
+            "https://github.com/demo/team//",
+            "demo/team\nother/repo",
+        ):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                profile.parse_repository(text)
+
+    def test_live_repository_prompt_retries_and_allows_clearing_preset(self):
+        with patch.object(install, "ui") as ui:
+            ui.ask.side_effect = ["https://example.com/demo/fleet", ""]
+            ui.confirm.return_value = False
+            self.assertEqual(install.fleet_settings(self.data), (None, None, False))
+            self.assertTrue(ui.ask.call_args.kwargs["clearable"])
+            ui.notice.assert_called_once()
 
     def test_profile_cannot_supply_disk_choices_or_plaintext_secrets(self):
         for value in (
@@ -83,6 +156,51 @@ class Profiles(unittest.TestCase):
         with self.assertRaises(ValueError):
             profile.validate({"version": 1, "github": self.tokens}, encrypted=True)
 
+    def test_refresh_preserves_ciphertext_and_validates_public_defaults(self):
+        target = self.root / "profile"
+        protected = profile.AGE_HEADER + os.urandom(128)
+        with patch.object(subprocess, "run") as process:
+            customize.reuse_profile(protected, target)
+            process.assert_not_called()
+        self.assertEqual(target.read_bytes(), protected)
+        customize.reuse_profile(json.dumps(self.data).encode(), target)
+        self.assertEqual(profile.load(Mock(), target), self.data)
+        for data in (
+            profile.DEFAULT,
+            self.data | {"github": self.tokens},
+            self.data | {"confirm": True},
+        ):
+            with self.assertRaises(ValueError):
+                customize.reuse_profile(json.dumps(data).encode(), target)
+        with self.assertRaisesRegex(ValueError, "Omit new settings"):
+            customize.personalize(
+                self.data, self.root / "output.iso", profile_from=self.root / "old.iso"
+            )
+        target.write_bytes(b"x" * 65537)
+        with self.assertRaisesRegex(ValueError, "too large"):
+            profile.read_payload(target)
+
+    def test_refresh_menu_uses_separate_paths_and_requires_confirmation(self):
+        old, new, base = (
+            self.root / name for name in ("old.iso", "new.iso", "generic.iso")
+        )
+        for confirmed in (False, True):
+            ui = Mock()
+            ui.choose.return_value = "Refresh"
+            ui.ask.side_effect = list(map(str, (old, base, new)))
+            ui.confirm.return_value = confirmed
+            with (
+                patch.object(customize, "personalize") as build,
+                patch.object(manage, "review"),
+            ):
+                manage.media(ui)
+            if confirmed:
+                build.assert_called_once_with(
+                    profile.DEFAULT, new, base, profile_from=old
+                )
+            else:
+                build.assert_not_called()
+
     def test_private_profile_only_passes_data_on_stdin(self):
         dest = self.root / profile.PROFILE
         log = StringIO()
@@ -99,13 +217,15 @@ class Profiles(unittest.TestCase):
         for repo, confirm, permitted in [
             ("demo/fleet", False, False),
             ("demo/fleet", True, True),
+            ("https://github.com/demo/fleet.git", True, True),
+            ("https://github.com/other/fleet", True, False),
             ("other/fleet", True, False),
         ]:
             with (
                 self.subTest(repo=repo, confirm=confirm),
                 patch.object(install, "ui") as ui,
             ):
-                ui.ask.return_value = repo
+                ui.ask.side_effect = [repo]
                 ui.confirm.return_value = confirm
                 _, tokens, _ = install.fleet_settings(
                     {**self.data, "github": self.tokens}

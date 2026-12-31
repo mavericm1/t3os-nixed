@@ -40,12 +40,7 @@ def repository():
 
 
 def ask_repo(ui):
-    repo = ui.ask(
-        "Fleet", "Private GitHub repository (OWNER/REPO)", repository()
-    ).strip()
-    if not profile.REPO.fullmatch(repo):
-        raise ValueError("Expected a GitHub OWNER/REPO.")
-    return repo
+    return profile.ask_repository(ui, repository())
 
 
 def path(text):
@@ -349,37 +344,66 @@ def fleet(ui):
     review()
 
 
-def private_iso(ui):
-    base = ui.ask(
-        "Private ISO", "Generic ISO path, or leave blank to build from the locked flake"
-    ).strip()
-    output_path = path(
-        ui.ask(
-            "Private ISO", "New private ISO path", str(Path.cwd() / customize.PERSONAL)
-        )
+def private_iso(ui, *, refresh=False):
+    old = (
+        path(ui.ask("Refresh installer", "Existing private ISO to copy settings from"))
+        if refresh
+        else None
     )
+    base = ui.ask(
+        "Private ISO",
+        "Generic ISO path, or leave blank to build from the locked flake.\nThe base image supplies the installer. Choose an updated image.",
+    ).strip()
+    default = (
+        old.with_name(old.stem + "-refreshed.iso")
+        if old
+        else Path.cwd() / customize.PERSONAL
+    )
+    output_path = path(ui.ask("Private ISO", "New private ISO path", str(default)))
     data = dict(profile.DEFAULT)
+    if old:
+        if ui.confirm(
+            "Keep existing settings",
+            f"Create {output_path} from the new base?\n\nOnly the install profile is copied from {old}. Any encrypted credentials keep their original passphrase. Keep both images private.",
+        ):
+            customize.personalize(
+                data, output_path, path(base) if base else None, profile_from=old
+            )
+            review()
+        return
     for name, label in (
         ("username", "Your login username"),
         ("hostname", "Fleet hostname"),
-        ("repository", "Fleet GitHub OWNER/REPO"),
     ):
         response = ui.ask(
             "Installer defaults", label + " (blank to ask at install time)"
         ).strip()
         if response:
             data[name] = response
-    while True:
-        key = ui.ask(
-            "SSH access", "Path to an Ed25519 public key (.pub), blank to finish"
+    repo = profile.ask_repository(ui, optional=True)
+    if repo:
+        data["repository"] = repo
+    keys = []
+    while len(keys) < 16:
+        value = ui.ask(
+            "SSH access",
+            "Paste an ssh-ed25519 public key or enter a .pub file path.\nLeave blank to finish.",
         ).strip()
-        if not key:
+        if not value:
             break
-        data.setdefault("sshKeys", []).append(
-            profile.public_key(path(key).read_text())[0]
-        )
-        if not ui.confirm("SSH access", "Add another public key?"):
+        try:
+            key, fingerprint = profile.public_key_input(value)
+        except ValueError as error:
+            ui.notice("Invalid SSH public key", str(error))
+            continue
+        if key not in keys:
+            keys.append(key)
+        if len(keys) == 16 or not ui.confirm(
+            "SSH access", f"{fingerprint}\n\nAdd another public key?"
+        ):
             break
+    if keys:
+        data["sshKeys"] = keys
     data["encrypt"] = ui.confirm(
         "Disk encryption",
         "Suggest LUKS2 at install time?\nUnlocking requires console access on every boot.",
@@ -414,10 +438,11 @@ def media(ui):
             ("Download", "Get a release and verify SHA-256"),
             ("Build", "Build the generic offline ISO"),
             ("Customize", "Create a private ISO with install defaults"),
+            ("Refresh", "Move a private profile onto an updated installer"),
         ],
     )
-    if action == "Customize":
-        return private_iso(ui)
+    if action in ("Customize", "Refresh"):
+        return private_iso(ui, refresh=action == "Refresh")
     if action == "Download":
         tag = ui.ask(
             "Download release",

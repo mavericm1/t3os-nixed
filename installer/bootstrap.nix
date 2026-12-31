@@ -24,6 +24,9 @@ in
     "virtio_pci"
     "virtio_blk"
     "virtio_scsi"
+    "sym53c8xx"
+    "megaraid_sas"
+    "vmw_pvscsi"
     "ata_piix"
   ];
   boot.initrd.luks.devices = builtins.listToAttrs (

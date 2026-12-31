@@ -70,7 +70,13 @@ class Fleet(unittest.TestCase):
         self.pushes = []
         self.downloads = []
         if REAL_NIX:
-            run("t3os-init-fleet", self.root, REPO)
+            run("t3os-init-fleet", self.root, f"https://github.com/{REPO}.git")
+            self.assertEqual(
+                subprocess.check_output(
+                    ["git", "-C", self.root, "remote", "get-url", "origin"], text=True
+                ).strip(),
+                f"https://github.com/{REPO}.git",
+            )
         else:
             writable_fixture(ROOT / "templates/fleet", self.root)
             run("git", "init", "-q", "-b", "main", self.root)

@@ -8,6 +8,7 @@ let
       git
       coreutils
       gnused
+      python3
     ];
     text = ''
       source=${source}

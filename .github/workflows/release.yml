@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "New version from main, e.g. v0.1.0-alpha.1"
+        description: "New version from main, e.g. v0.1.0-alpha.2"
         required: true
         type: string
 
@@ -69,10 +69,11 @@ jobs:
           nix build --no-update-lock-file .#iso --out-link result-iso
           test -s "result-iso/iso/$IMAGE"
           df -h /
-      - name: Exercise an offline USB install
+      - name: Exercise USB and personalized SCSI installations
         run: |
           if [[ -r /dev/kvm && -w /dev/kvm ]]; then
             nix run --no-update-lock-file .#test-iso -- --stream
+            nix run --no-update-lock-file .#test-iso -- --personalized --scsi
           else
             echo "::warning::The runner has no KVM. Run the USB acceptance tests locally."
           fi
@@ -124,8 +125,15 @@ jobs:
           ## T3OS Nixed live USB
 
           Boot the assembled ISO on an x86-64 UEFI machine. For a guided installation,
-          run **sudo t3os-install** on the live console. Installation requires a blank
-          internal disk of at least 60 GB and explicit confirmation. LUKS2 is optional.
+          run **sudo t3os-install** on the live console. Choose a writable, unmounted
+          disk of at least 60 GB. **Confirmation erases the entire selected disk,
+          including existing partitions.** LUKS2 is optional.
+
+          VirtIO SCSI disks such as drive-scsi0 are supported with hotplug enabled.
+          To keep an older private ISO's settings on this installer, run
+          **nix run github:$GH_REPO/$VERSION#manage** and choose **ISO → Refresh**.
+          Choose **ISO → Customize** for a new profile with a GitHub repository URL
+          and pasted or file-based Ed25519 public keys.
 
           ### Download and verify
 

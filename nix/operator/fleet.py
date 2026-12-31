@@ -7,6 +7,7 @@ import sys
 import proposals
 import secret_files
 import updates
+from github_repo import parse_repository
 
 
 def main():
@@ -19,7 +20,7 @@ def main():
     enroll.add_argument(
         "repo",
         nargs="?",
-        help="GitHub OWNER/REPOSITORY, defaults to the one given at installation",
+        help="GitHub repository URL or OWNER/REPO, defaults to the one given at installation",
     )
     enroll.add_argument(
         "host", nargs="?", help="remote hostname, omit on the newly installed box"
@@ -39,7 +40,9 @@ def main():
         "update", help="refresh the T3OS Nixed flake input in a review PR"
     )
     update.add_argument(
-        "repo", nargs="?", help="GitHub OWNER/REPO, omit for the configured fleet"
+        "repo",
+        nargs="?",
+        help="GitHub repository URL or OWNER/REPO, omit for the configured fleet",
     )
     update.add_argument(
         "--base", help="fleet branch, default main or the configured branch"
@@ -84,6 +87,8 @@ def main():
     sops.add_argument("action", choices=("init", "edit", "rekey"))
     sops.add_argument("host", nargs="?", help="required for edit and rekey")
     args = parser.parse_args()
+    if getattr(args, "repo", None) is not None:
+        args.repo = parse_repository(args.repo)
     if args.command in {"enroll", "secrets"}:
         proposals.require_operator()
     if args.command == "enroll":

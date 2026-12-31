@@ -2,10 +2,18 @@
 
 ## Prepare
 
-Use an x86-64 UEFI machine, Secure Boot disabled, and an internal blank disk
-of at least 60 GB. Disconnect disks you need to protect. The installer
-rejects known signatures, existing partitions, USB devices and active disks.
-No signature check can prove a disk never contained data.
+Use an x86-64 UEFI machine with Secure Boot disabled and a writable disk of
+at least 60 GB. **Confirming the installation erases the entire selected
+disk, including all existing partitions and operating systems.** Back up
+anything you need and disconnect other disks where practical. This is a
+whole-disk installation. It does not preserve a dual-boot layout or perform
+a secure data sanitization procedure.
+
+You can select a blank or previously used disk. Hotplug, removable media
+and missing transport information do not prevent selection. A separate
+writable USB drive can appear in the list. The installer excludes read-only
+disks, mounted filesystems (including live media), active swap and devices
+in use by other storage layers. Unmount only a target you intend to erase.
 
 Bring a **public** OpenSSH Ed25519 key. Its private half stays on your
 workstation. The installer accepts one `ssh-ed25519 ...` line or the
@@ -22,11 +30,11 @@ Download**. Choose a tag from [Releases](https://github.com/mavericm1/t3os-nixed
 You can also use the following command in a new directory.
 
 ```sh
-nix run github:mavericm1/t3os-nixed/v0.1.0-alpha.1#download-iso -- v0.1.0-alpha.1
+nix run github:mavericm1/t3os-nixed/v0.1.0-alpha.2#download-iso -- v0.1.0-alpha.2
 ```
 
 Without Nix, download `download-iso.py` from the same release, inspect it
-and run `python3 download-iso.py v0.1.0-alpha.1` with Python 3.8 or newer.
+and run `python3 download-iso.py v0.1.0-alpha.2` with Python 3.8 or newer.
 On Windows use `py -3` in place of `python3`. Substitute the release tag
 you want. The helper streams the numbered parts into a single file and
 checks both the individual hashes and the complete ISO against `SHA256SUMS`.
@@ -56,6 +64,20 @@ the selected USB. Verify the written media with the writer. See the
 [NixOS installation manual](https://nixos.org/manual/nixos/stable/#sec-installation)
 for media and boot guidance.
 
+## Proxmox and other QEMU guests
+
+Use UEFI (OVMF), a virtual disk of at least 60 GB and the assembled ISO
+as a virtual CD-ROM. A 64 GiB VirtIO SCSI disk works. A disk such as
+`drive-scsi0` may have an empty `TRAN` field even when `HOTPLUG=0`.
+The installer accepts either hotplug setting. To inspect the disk from
+the live console, run `lsblk -o PATH,SIZE,MODEL,SERIAL,TRAN,RM,RO,HOTPLUG,MOUNTPOINTS`.
+
+The older `removable, hotplug, read-only or unsupported transport` message
+combined several checks. If you see it, boot the updated image. For a
+private ISO, [refresh the existing profile](custom-iso.md#update-an-existing-private-iso)
+using a new generic base. Changing the VM hotplug option will not supply a
+missing transport value.
+
 ## Install
 
 1. Boot the USB in UEFI mode. The NixOS live shell offers `t3os doctor` and
@@ -64,16 +86,15 @@ for media and boot guidance.
 2. Optionally connect Ethernet or use `nmtui` in the live environment for
    Tailscale login. The OS and tool profile install offline. Live Wi-Fi
    credentials are not copied. Configure Wi-Fi again on the installed host.
-3. Run `sudo t3os-install` at the live console. Select the blank disk by path,
+3. Run `sudo t3os-install` at the live console. Select the target disk by path,
    model, capacity and serial. For line prompts use `sudo t3os-install --console`
-   and type the **whole** device path. There is no automatic largest-disk
-   choice or force-erase override. A protected USB asks for its own passphrase.
+   and type the **whole** device path. A protected USB asks for its own passphrase.
 4. Enter a unique lowercase hostname and choose your login username.
    Start with a lowercase letter and use up to 31 lowercase letters, digits,
    hyphens or underscores. Generic media has no default. Reserved names
    including `root` and `agent` prompt you to try again. Enter your public
-   key or check the preset fingerprints. Supply the optional GitHub
-   `OWNER/REPO` for enrollment. A private image asks separately before
+   key or check the preset fingerprints. Paste the optional GitHub repository
+   URL for enrollment. A private image asks separately before
    granting GitHub access to enrollment and agent processes.
 5. Choose whether to enable Tailscale. If enabled, the installer offers an
    interactive login after installing the system.
@@ -82,9 +103,11 @@ for media and boot guidance.
    printable ASCII characters. The early boot keyboard uses a US layout.
    The generic installer defaults both encryption and Tailscale to off.
 7. Review your username, access, encryption, partition sizes and selected
-   disk. Type the displayed phrase exactly, for example
-   `INSTALL atlas /dev/nvme0n1`. Esc or Ctrl-C cancels before confirmation.
-   The installer checks disk identity and signatures again before writing.
+   disk. Check the model, serial, size and existing partition count again
+   before typing the exact phrase, such as `ERASE /dev/nvme0n1`. An empty
+   or mismatched answer cancels. The installer checks disk identity, layout
+   and active users again immediately before writing. A different disk
+   with a conflicting T3OS partition label must be disconnected first.
 8. Set your account password at the target's `passwd` prompt. If
    Tailscale is enabled, open its login link on a trusted device and approve
    the correct host. Tailnet device approval may be a separate step.
@@ -116,9 +139,8 @@ rebooting a remote machine. Without disk encryption, someone with physical
 access can obtain both the SOPS age identity and the local ciphertext.
 
 An installer failure after confirmation can leave a partial installation.
-Inspect `/run/t3os-install.log` on the live system before rebooting. The
-installer refuses a disk that already has partitions on the next run.
-Recover or deliberately prepare the disk with separate operator tooling.
+Inspect `/run/t3os-install.log` on the live system before rebooting. If you
+want to reinstall, select the same idle disk and confirm erasure again.
 There is no automatic wipe or retry.
 
 ## First connection

@@ -16,13 +16,17 @@ enabled. Privileged actions ask for sudo individually.
 
 ## Create the private fleet
 
-Start with an empty private GitHub repository you control. Replace
-`example-org/my-fleet` with its name. Choose **Fleet → Create** to use the
-published flake or run one of these commands.
+Start with an empty private GitHub repository you control. Choose
+**Fleet → Create** and paste its URL, such as `https://github.com/example-org/my-fleet`.
+Fleet creation, configuration, enrollment, updates and ISO customization
+accept the repository's HTTPS URL, its SSH clone address or `OWNER/REPO`.
+Use the repository root without credentials, branch names or file paths.
+Fleet records store `OWNER/REPO` and Git uses an HTTPS remote.
+To create the fleet from the command line, use either form below.
 
 ```sh
 # Track the published distribution with a reviewed lockfile.
-nix run github:mavericm1/t3os-nixed#init-fleet -- ../my-fleet example-org/my-fleet github:mavericm1/t3os-nixed
+nix run github:mavericm1/t3os-nixed#init-fleet -- ../my-fleet https://github.com/example-org/my-fleet github:mavericm1/t3os-nixed
 
 # Alternatively, include a source snapshot from a local OS checkout.
 nix run .#init-fleet -- ../my-fleet example-org/my-fleet
@@ -102,7 +106,7 @@ with the operator and review changes locally.
 
 ## Enroll a machine
 
-Choose **Enroll** and enter the private fleet repository. Run the menu
+Choose **Enroll** and paste the private fleet repository URL. Run the menu
 locally on the new machine or enter its hostname, username and address on
 your workstation. Review the preview, then confirm to open a PR. A
 [provisioned enrollment token](secrets.md#local-github-access) is used

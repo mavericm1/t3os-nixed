@@ -21,6 +21,8 @@ def disk(**overrides):
         "rm": False,
         "hotplug": False,
         "tran": "nvme",
+        "model": "Test disk",
+        "serial": "TEST002",
         "mountpoints": [None],
         "disk-seq": 3,
         "size": 64_000_000_000,
@@ -66,12 +68,16 @@ class Installer(unittest.TestCase):
             {"path": "/dev/nvme0n1p1"},
             {"path": "/dev/loop0"},
             {"ro": True},
-            {"rm": True},
-            {"hotplug": True},
-            {"tran": "usb"},
-            {"tran": None},
             {"mountpoints": ["/"]},
             {"children": [{}]},
+            {"children": [{"type": "part", "mountpoints": ["/iso"]}]},
+            {"children": [{"type": "part", "mountpoints": ["[SWAP]"]}]},
+            {
+                "children": [
+                    {"type": "part", "mountpoints": [], "children": [{"type": "crypt"}]}
+                ]
+            },
+            {"children": [{"type": "lvm", "mountpoints": []}]},
             {"disk-seq": None},
             {"size": 59_999_999_999},
             {"type": "part"},
@@ -79,37 +85,111 @@ class Installer(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertIsNotNone(install.ineligible(disk(**change)))
 
+    def test_proxmox_scsi_without_transport_can_be_selected(self):
+        # Captured from QEMU virtio-scsi with a scsi-hd target.
+        target = disk(
+            path="/dev/sda",
+            model="QEMU HARDDISK",
+            serial="drive-scsi0",
+            tran=None,
+            size=64 * install.GIB,
+            mountpoints=[],
+            **{"maj:min": "8:0", "disk-seq": 9},
+        )
+        for hotplug in (False, True):
+            with self.subTest(hotplug=hotplug):
+                self.assertIsNone(install.ineligible({**target, "hotplug": hotplug}))
+
+    def test_idle_removable_and_used_disks_can_be_selected(self):
+        for change in (
+            {"rm": True, "hotplug": True, "tran": "usb", "path": "/dev/sdb"},
+            {"fstype": "ext4"},
+            {"children": [{"type": "part", "mountpoints": [], "fstype": "xfs"}]},
+        ):
+            with self.subTest(change=change):
+                self.assertIsNone(install.ineligible(disk(**change)))
+
     def test_identity_changed_after_selection(self):
         with (
             patch.object(install, "devices", return_value=[disk(**{"disk-seq": 4})]),
-            patch.object(install, "check_blank") as probe,
+            patch.object(install, "check_idle") as probe,
         ):
             with self.assertRaisesRegex(ValueError, "changed"):
                 install.verify_disk(disk(), [])
             probe.assert_not_called()
 
-    def test_signatures_and_inconclusive_probes_stop_install(self):
+    def test_busy_disk_or_partition_stops_install(self):
         with TemporaryDirectory() as directory:
             base = Path(directory)
-            (base / "holders").mkdir()
-            with (
-                patch.object(Path, "resolve", return_value=base),
-                patch.object(install, "output", return_value="gpt") as scan,
-                patch.object(subprocess, "run") as blkid,
+            target = disk(children=[{"type": "part", "maj:min": "259:1"}])
+            for device in ("259:0", "259:1"):
+                (base / device / "holders").mkdir(parents=True)
+            with patch.object(install, "SYS_BLOCK", base):
+                install.check_idle(target)
+                for device in ("259:0", "259:1"):
+                    holder = base / device / "holders/in-use"
+                    holder.touch()
+                    with self.assertRaisesRegex(ValueError, "in use"):
+                        install.check_idle(target)
+                    holder.unlink()
+
+    def test_reinstall_can_reuse_only_its_own_partition_labels(self):
+        part = {"type": "part", "partlabel": "t3os-root", "mountpoints": []}
+        target = disk(children=[part])
+        layout = [{"label": "t3os-root"}]
+        with (
+            TemporaryDirectory() as work,
+            patch.object(install, "ROOT", Path(work)),
+            patch.object(install, "devices") as inventory,
+            patch.object(install, "check_idle"),
+            patch.object(install.os.path, "lexists", return_value=False) as mapped,
+        ):
+            inventory.return_value = [target]
+            install.verify_disk(target, layout)
+            mapped.return_value = True
+            with self.assertRaisesRegex(ValueError, "t3os-root"):
+                install.verify_disk(target, layout)
+            mapped.return_value = False
+            inventory.return_value = [target, disk(path="/dev/sdb", children=[part])]
+            with self.assertRaisesRegex(ValueError, "t3os-root"):
+                install.verify_disk(target, layout)
+            for change in (
+                {"mountpoints": ["/mnt"]},
+                {"uuid": "new"},
+                {"children": [{"type": "crypt"}]},
             ):
-                with self.assertRaisesRegex(ValueError, "signature"):
-                    install.check_blank(disk())
-                blkid.assert_not_called()
-                scan.return_value = ""
-                for code in (0, 1, 4, 8):
-                    blkid.return_value.returncode = code
-                    with self.assertRaisesRegex(ValueError, "blank-device probe"):
-                        install.check_blank(disk())
-                blkid.return_value.returncode = 2
-                install.check_blank(disk())
-                (base / "holders/in-use").touch()
-                with self.assertRaisesRegex(ValueError, "in-use"):
-                    install.check_blank(disk())
+                inventory.return_value = [disk(children=[part | change])]
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    install.verify_disk(target, layout)
+
+    def test_overwrite_requires_exact_target_and_only_previews_beforehand(self):
+        target = disk(children=[{"type": "part", "fstype": "ext4"}])
+        with patch.object(install, "run") as command, patch.object(install, "ui") as ui:
+            command.return_value.stdout = "[]"
+            for response in ("", "yes", "ERASE /dev/sda", "ERASE /dev/nvme0n1"):
+                ui.ask.return_value = response
+                expected = (
+                    nullcontext()
+                    if response == "ERASE /dev/nvme0n1"
+                    else self.assertRaisesRegex(ValueError, "untouched")
+                )
+                with self.subTest(response=response), expected:
+                    install.confirm_plan(
+                        target,
+                        [],
+                        ["systemd-repart"],
+                        "atlas",
+                        "kai",
+                        None,
+                        None,
+                        False,
+                        False,
+                    )
+                self.assertIn("1 partition", ui.notice.call_args.args[1])
+                self.assertIn("TEST002", ui.ask.call_args.args[1])
+            for call in command.call_args_list:
+                self.assertIn("--dry-run=yes", call.args)
+                self.assertNotIn("--dry-run=no", call.args)
 
     def test_no_route_skips_login(self):
         log = StringIO()

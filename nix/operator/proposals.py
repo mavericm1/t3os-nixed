@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from github_repo import REPO
+
 RECORD_FILES = (
     "default.nix",
     "hardware-configuration.nix",
@@ -17,7 +19,6 @@ RECORD_FILES = (
     "admin.pub",
     "age.pub",
 )
-REPO = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 HOST = re.compile(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 AGENT = Path("/etc/t3os/agent")
 INSTALL_REPO = Path("/etc/t3os/enroll-repository")

@@ -17,6 +17,7 @@ import install_profile as profile
 from ui import UI, Cancelled
 
 ROOT = Path("/mnt")
+SYS_BLOCK = Path("/sys/dev/block")
 SOURCE = Path(__file__).resolve().parents[1]
 GIB = 1024**3
 ui = UI("T3OS Nixed  /  Install", console=True)
@@ -33,7 +34,8 @@ def output(*args):
 def devices():
     run("udevadm", "settle", "--timeout=15")
     columns = (
-        "PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,HOTPLUG,MOUNTPOINTS,DISK-SEQ,MAJ:MIN"
+        "PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,HOTPLUG,MOUNTPOINTS,DISK-SEQ,MAJ:MIN,"
+        "FSTYPE,PTTYPE,PARTLABEL,PARTUUID,UUID"
     )
     return json.loads(output("lsblk", "--json", "--bytes", "--tree", "-o", columns))[
         "blockdevices"
@@ -45,32 +47,48 @@ def ineligible(d):
         r"/dev/(sd[a-z]+|vd[a-z]+|nvme\d+n\d+)", d["path"]
     ):
         return "not a supported whole disk"
-    if (
-        d["ro"]
-        or d["rm"]
-        or d["hotplug"]
-        or d["tran"] not in ("sata", "ata", "sas", "nvme", "virtio")
-    ):
-        return "removable, hotplug, read-only or unsupported transport"
-    if d.get("children") or any(d["mountpoints"]):
-        return "partitioned, mounted or in use"
-    if not d["disk-seq"] or d["size"] < 60_000_000_000:
-        return "missing disk identity or smaller than 60 GB"
+    # VirtIO SCSI may report no TRAN. Transport and hotplug describe how a
+    # device is attached, not whether it is safe to replace its contents.
+    if d["ro"]:
+        return "read-only"
+    if not d["disk-seq"]:
+        return "missing disk identity"
+    if d["size"] < 60_000_000_000:
+        return "smaller than 60 GB"
+    parts = d.get("children", [])
+    if any(p.get("type") != "part" or p.get("children") for p in parts):
+        return "in use by another block device"
+    if any(any(node["mountpoints"]) for node in [d, *parts]):
+        return "mounted or active swap"
     return None
 
 
-def check_blank(disk):
-    path = disk["path"]
-    sysfs = Path("/sys/dev/block", disk["maj:min"]).resolve(strict=True)
-    if any(p.startswith("usb") for p in sysfs.parts) or any(
-        (sysfs / "holders").iterdir()
-    ):
-        raise ValueError("USB or in-use device refused")
-    if output("wipefs", "--no-act", "--noheadings", "--output", "TYPE", path):
-        raise ValueError("disk contains a partition table or storage signature")
-    # blkid -p returns 2 for no signature. Fail closed on ambiguous or failed probes.
-    if subprocess.run(["blkid", "-p", path], check=False).returncode != 2:
-        raise ValueError("the disk did not pass the blank-device probe")
+def check_idle(disk):
+    for node in [disk, *disk.get("children", [])]:
+        if any((SYS_BLOCK / node["maj:min"] / "holders").iterdir()):
+            raise ValueError(f"{disk['path']} is in use by another block device")
+
+
+def describe_disk(disk):
+    fields = [
+        f"{disk['size'] / GIB:.1f} GiB",
+        disk["model"] or "Unknown model",
+        disk["serial"] or "No serial",
+    ]
+    if disk["tran"]:
+        fields.append(disk["tran"])
+    if disk["rm"]:
+        fields.append("removable")
+    if disk["hotplug"]:
+        fields.append("hotplug")
+    return "  ".join("".join(c for c in field if c.isprintable()) for field in fields)
+
+
+def contents(disk):
+    count = len(disk.get("children", []))
+    if count:
+        return f"{count} partition{'s' if count != 1 else ''}"
+    return disk.get("fstype") or disk.get("pttype") or "no partitions detected"
 
 
 def select_disk():
@@ -79,26 +97,19 @@ def select_disk():
         if d["type"] != "disk":
             continue
         problem = ineligible(d)
-        print(
-            f"  {d['path']}  {d['size'] / GIB:.1f} GiB  {d['model']!r}  {d['serial']!r}"
-            f"  {problem or 'candidate'}"
-        )
+        print(f"  {d['path']}  {describe_disk(d)}  {problem or contents(d)}")
         if not problem:
             candidates[d["path"]] = d
     if not candidates:
-        raise ValueError("no eligible internal disk")
+        raise ValueError(
+            "no eligible disk. Choose a writable, unmounted disk of at least 60 GB."
+        )
     if ui.graphical:
         choice = ui.choose(
-            "Select a blank internal disk",
-            "Only eligible disks are listed. Check the model, serial and size.\n"
-            "You will confirm the entire plan before any data is written.",
-            [
-                (
-                    path,
-                    f"{d['size'] / GIB:.1f} GiB  {d['model'] or 'Disk'}  {d['serial'] or ''}",
-                )
-                for path, d in candidates.items()
-            ],
+            "Select a disk to erase",
+            "Only eligible disks are listed. Installation erases the entire disk.\n"
+            "Check the size and serial. You will confirm before any writes.",
+            [(path, describe_disk(d)) for path, d in candidates.items()],
             back="Cancel",
         )
     else:
@@ -106,21 +117,34 @@ def select_disk():
     if choice not in candidates:
         raise ValueError("no eligible disk selected")
     disk = candidates[choice]
-    check_blank(disk)
+    check_idle(disk)
     return disk
 
 
 def verify_disk(disk, layout):
-    current = next((d for d in devices() if d["path"] == disk["path"]), None)
+    inventory = devices()
+    current = next((d for d in inventory if d["path"] == disk["path"]), None)
     if current != disk or ineligible(current):
         raise ValueError("disk changed since selection")
-    check_blank(current)
+    check_idle(current)
+
+    # A reinstall can replace its own GPT labels. The first boot resolves
+    # these names globally, so duplicates on a different disk are unsafe.
+    def labels(device):
+        yield device.get("partlabel")
+        for child in device.get("children", []):
+            yield from labels(child)
+
+    other_labels = {
+        label
+        for device in inventory
+        if device["path"] != disk["path"]
+        for label in labels(device)
+    }
     for part in layout:
         label = part["label"]
-        if os.path.lexists(f"/dev/disk/by-partlabel/{label}") or os.path.lexists(
-            f"/dev/mapper/{label}"
-        ):
-            raise ValueError(f"another disk already has a {label} partition")
+        if label in other_labels or os.path.lexists(f"/dev/mapper/{label}"):
+            raise ValueError(f"another device already uses the name {label}")
     if ROOT.is_mount() or (ROOT.exists() and any(ROOT.iterdir())):
         raise ValueError("/mnt must be empty and unmounted")
 
@@ -138,11 +162,10 @@ def read_username(reserved_users, default=""):
 
 def read_public_key():
     line = ui.ask(
-        "SSH access", "Your SSH public key (ssh-ed25519 ... or absolute .pub path)"
-    ).strip()
-    if line.startswith("/") and line.endswith(".pub"):
-        line = Path(line).read_text().strip()
-    return profile.public_key(line)[0]
+        "SSH access",
+        "Your SSH public key\nPaste an ssh-ed25519 key or enter an absolute .pub path.",
+    )
+    return profile.public_key_input(line, live=True)
 
 
 def read_passphrase():
@@ -405,7 +428,7 @@ def identity(defaults, reserved):
             keys = []
     while not keys:
         try:
-            key, fingerprint = profile.public_key(read_public_key())
+            key, fingerprint = read_public_key()
             if not ui.graphical or ui.confirm(
                 "Review SSH access",
                 f"Authorize this key for {username} and agent?\n{fingerprint}",
@@ -419,21 +442,9 @@ def identity(defaults, reserved):
 
 
 def fleet_settings(defaults):
-    while True:
-        repository = (
-            ui.ask(
-                "Fleet enrollment",
-                "Fleet GitHub repo (OWNER/REPO, optional)",
-                defaults.get("repository", ""),
-                clearable=True,
-            ).strip()
-            or None
-        )
-        if not repository or profile.REPO.fullmatch(repository):
-            break
-        ui.notice(
-            "Invalid repository", "Use GitHub OWNER/REPO without a URL or credentials."
-        )
+    repository = profile.ask_repository(
+        ui, defaults.get("repository", ""), optional=True
+    )
     tokens = defaults.get("github")
     if tokens:
         if defaults["repository"] != repository:
@@ -482,8 +493,8 @@ def confirm_plan(
             f"  {p['mount']:15} {p['fs']:5} {sizes[p['label']] / GIB:6.1f} GiB{protection}"
         )
     plan += [
-        f"\nInstall {name} on {path}, {disk['model'] or 'unknown model'!r}, serial {disk['serial']!r}.",
-        "The entire disk will be repartitioned. All data will be lost.",
+        f"\nInstall {name} on {path}  {describe_disk(disk)}",
+        f"Current contents: {contents(disk)}. All data will be lost.",
         "LUKS2 except /boot. Unlock at each boot."
         if encrypted
         else "Disk encryption is OFF.",
@@ -492,9 +503,14 @@ def confirm_plan(
         "GitHub access for enrollment and agents: " + ("yes" if tokens else "no"),
     ]
     ui.notice("Review the installation", "\n".join(plan))
-    phrase = f"INSTALL {name} {path}"
-    prompt = f"All data on {path} will be lost.\n\nType '{phrase}' to proceed"
-    if ui.ask("Confirm installation", prompt) != phrase:
+    phrase = f"ERASE {path}"
+    prompt = (
+        f"{path}  {describe_disk(disk)}\n"
+        f"Current contents: {contents(disk)}\n\n"
+        f"Installing {name} will erase this entire disk. All data will be lost.\n"
+        f"Type '{phrase}' to proceed"
+    )
+    if ui.ask("Confirm disk erasure", prompt) != phrase:
         raise ValueError("confirmation did not match, disk untouched")
 
 
@@ -526,7 +542,9 @@ def install(manifest):
         raise ValueError("run sudo t3os-install from the live USB console")
     if not Path("/sys/firmware/efi").is_dir():
         raise ValueError("restart the USB in UEFI mode")
-    print("T3OS Nixed | Blank-disk installation | Ctrl-C cancels before confirmation")
+    print(
+        "T3OS Nixed | Installation erases the selected disk. Ctrl-C cancels before confirmation."
+    )
     disk = select_disk()
     defaults = profile.load(ui)
     name, username, key = identity(defaults, manifest["reservedUsers"])
@@ -544,7 +562,7 @@ def install(manifest):
     repart = [
         "systemd-repart",
         "--no-pager",
-        "--empty=require",
+        "--empty=force",
         "--seed=random",
         "--definitions=" + manifest["definitions"][mode],
     ]

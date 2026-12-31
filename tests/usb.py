@@ -1,4 +1,4 @@
-"""Boot a read-only USB, install to a fresh virtual disk and check the offline host."""
+"""Boot live media, install to a disposable virtual disk and check the offline host."""
 
 import argparse
 import os
@@ -19,7 +19,17 @@ def run(*cmd, **kwargs):
 
 
 @contextmanager
-def boot(firmware, *devices):
+def boot(firmware, *devices, scsi=False):
+    target = (
+        [
+            "-device",
+            "virtio-scsi-pci,id=controller0",
+            "-device",
+            "scsi-hd,bus=controller0.0,drive=target,serial=drive-scsi0,bootindex=2",
+        ]
+        if scsi
+        else ["-device", "virtio-blk-pci,drive=target,serial=TEST64G,bootindex=2"]
+    )
     args = [
         "-machine",
         "q35,accel=kvm",
@@ -35,8 +45,7 @@ def boot(firmware, *devices):
         "if=pflash,format=raw,file=vars",
         "-drive",
         "if=none,id=target,file=target.qcow2,format=qcow2,discard=unmap",
-        "-device",
-        "virtio-blk-pci,drive=target,serial=TEST64G,bootindex=2",
+        *target,
         "-display",
         "none",
         "-serial",
@@ -68,9 +77,9 @@ def private_image(iso, username, tailscale, unlock):
             "--hostname",
             "atlas",
             "--repo",
-            "example/fleet",
+            "https://github.com/example/fleet.git",
             "--ssh-key",
-            "testkey.pub",
+            Path("testkey.pub").read_text().strip(),
             "--github",
             "--encrypt",
             "--tailscale" if tailscale else "--no-tailscale",
@@ -94,7 +103,7 @@ def private_image(iso, username, tailscale, unlock):
     return Path("t3os-nixed-private.iso").resolve(strict=True)
 
 
-def guided_setup(console, unlock, passphrase):
+def guided_setup(console, unlock, passphrase, target, *, cancel=False):
     """Exercise the full-screen installer at a conventional serial terminal size."""
     console.expect_exact("]$")
     console.sendline("stty rows 24 cols 80; TERM=xterm-256color sudo t3os-install")
@@ -112,7 +121,7 @@ def guided_setup(console, unlock, passphrase):
         ("Disk passphrase", passphrase + "\r"),
         ("Confirm disk passphrase", passphrase + "\r"),
         ("LUKS2 except /boot", "\r"),
-        ("INSTALL atlas /dev/vda", "INSTALL atlas /dev/vda\r"),
+        (f"ERASE {target}", "cancel\r" if cancel else f"ERASE {target}\r"),
     ]:
         if console.expect_exact(
             [prompt, "Installation stopped.", "Traceback"], timeout=90
@@ -122,28 +131,64 @@ def guided_setup(console, unlock, passphrase):
     print("Encrypted install profile and full-screen review passed", flush=True)
 
 
-def install(iso, firmware, username, password, tailscale, unlock, passphrase):
+def prepare_used_disk(console):
+    """Make an old GPT and filesystem in the offline SCSI guest only."""
+    console.expect_exact("]$")
+    console.sendline(
+        'test "$(lsblk -dno SERIAL /dev/sda)" = drive-scsi0 && '
+        "printf 'label: gpt\\nsize=128M, name=t3os-root\\n' | sudo sfdisk --quiet /dev/sda && "
+        "sudo udevadm settle && sudo mkfs.ext4 -q -L PREVIOUS /dev/sda1 && "
+        "sudo mount /dev/sda1 /mnt && sudo t3os-install --console"
+    )
+    console.expect_exact("mounted or active swap")
+    console.expect_exact("no eligible disk.")
+    console.expect_exact("]$")
+    console.sendline(
+        "sudo umount /mnt && "
+        "fingerprint() { { sudo head -c 140M /dev/sda; "
+        "sudo dd if=/dev/sda bs=1M skip=65535 count=1 status=none; } | sha256sum; } && "
+        "before=$(fingerprint)"
+    )
+
+
+def install(iso, firmware, username, password, tailscale, unlock, passphrase, scsi):
     public = Path("testkey.pub").read_text().strip()
+    target = "/dev/sda" if scsi else "/dev/vda"
+    live = (
+        [
+            "-drive",
+            f"if=none,id=live,media=cdrom,format=raw,readonly=on,file={iso}",
+            "-device",
+            "ide-cd,bus=ide.1,drive=live,bootindex=1",
+        ]
+        if scsi
+        else [
+            "-device",
+            "qemu-xhci",
+            "-drive",
+            f"if=none,id=live,format=raw,readonly=on,file={iso}",
+            "-device",
+            "usb-storage,drive=live,bootindex=1",
+        ]
+    )
     with boot(
         firmware,
         "-nic",
         "none",
-        "-device",
-        "qemu-xhci",
-        "-drive",
-        f"if=none,id=live,format=raw,readonly=on,file={iso}",
-        "-device",
-        "usb-storage,drive=live,bootindex=1",
+        *live,
+        scsi=scsi,
     ) as console:
 
         def shell():
             console.expect_exact("]$")
             console.sendline("sudo t3os-install --console")
 
-        def setup():
+        def setup(*, cancel=False):
+            if unlock:
+                return guided_setup(console, unlock, passphrase, target, cancel=cancel)
             shell()
             console.expect_exact("Type the full device path")
-            console.sendline("/dev/vda")
+            console.sendline(target)
             console.expect_exact("Fleet hostname:")
             console.sendline("atlas")
             for reserved in ("root", "agent"):
@@ -155,29 +200,38 @@ def install(iso, firmware, username, password, tailscale, unlock, passphrase):
             console.expect_exact("Your SSH public key")
             console.sendline(public)
             console.expect_exact("Fleet GitHub repo")
-            console.sendline("example/fleet")
+            console.sendline("https://github.com/example/fleet/")
             console.expect_exact("Set up Tailscale")
             console.sendline("y" if tailscale else "n")
             console.expect_exact("Encrypt the system")
             console.sendline("n")
             console.expect_exact("Planned partitions")
             console.expect_exact(f"SSH as {username} (sudo with password) and agent")
-            console.expect_exact("Type 'INSTALL atlas /dev/vda' to proceed:")
+            console.expect_exact(f"Type 'ERASE {target}' to proceed:")
+            console.sendline("cancel" if cancel else f"ERASE {target}")
 
         console.expect_exact("t3os-live login: nixos")
+        if scsi:
+            prepare_used_disk(console)
         shell()
+        if scsi:
+            console.expect_exact("drive-scsi0")
+            console.expect_exact("1 partition")
         console.expect_exact("Type the full device path")
-        console.sendline("/dev/sda")
+        console.sendline("/dev/sr0" if scsi else "/dev/sda")
         console.expect_exact("no eligible disk selected")
-        if unlock:
-            guided_setup(console, unlock, passphrase)
-        else:
-            setup()
-            console.sendline("cancel")
-            console.expect_exact("confirmation did not match, disk untouched")
-            print("USB rejected and canceled install left the disk blank", flush=True)
-            setup()
-            console.sendline("INSTALL atlas /dev/vda")
+        setup(cancel=True)
+        console.expect_exact("confirmation did not match, disk untouched")
+        console.expect_exact("]$")
+        probe = (
+            'test "$before" = "$(fingerprint)"'
+            if scsi
+            else 'test -z "$(sudo wipefs -n /dev/vda)"'
+        )
+        console.sendline(probe + ' && echo disk-"unchanged"')
+        console.expect_exact("disk-unchanged")
+        print("Live media refused and cancellation preserved the disk", flush=True)
+        setup()
         console.expect_exact("Installing NixOS from USB", timeout=300)
         result = console.expect(
             ["New password:", "Installation stopped.", "Traceback"], timeout=900
@@ -197,8 +251,14 @@ def install(iso, firmware, username, password, tailscale, unlock, passphrase):
         if unlock:
             console.send("\r")
         shell()
-        console.expect_exact("no eligible internal disk")
-        print("Offline install complete and reuse of the disk refused", flush=True)
+        console.expect_exact("4 partitions")
+        console.expect_exact("Type the full device path")
+        console.sendline("")
+        console.expect_exact("no eligible disk selected")
+        print(
+            "Offline install complete, partitioned disk offered for reinstall",
+            flush=True,
+        )
         console.expect_exact("]$")
         console.sendline("sudo poweroff")
         console.expect(pexpect.EOF, timeout=120)
@@ -267,12 +327,17 @@ def unlock_console(console, passphrase):
     console.send("c")
 
 
-def verify(firmware, fingerprint, username, password, tailscale, passphrase, stream):
+def verify(
+    firmware, fingerprint, username, password, tailscale, passphrase, stream, scsi
+):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = str(listener.getsockname()[1])
     with boot(
-        firmware, "-nic", f"user,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:22"
+        firmware,
+        "-nic",
+        f"user,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:22",
+        scsi=scsi,
     ) as console:
         if passphrase:
             unlock_console(console, passphrase)
@@ -478,6 +543,11 @@ def main():
     parser.add_argument("--iso", type=Path, required=True)
     parser.add_argument("--firmware", type=Path, required=True)
     parser.add_argument(
+        "--scsi",
+        action="store_true",
+        help="boot a CD-ROM and overwrite a used VirtIO SCSI disk named drive-scsi0",
+    )
+    parser.add_argument(
         "--tailscale", action="store_true", help="select the offline Tailscale path"
     )
     parser.add_argument(
@@ -519,7 +589,14 @@ def main():
         if args.personalized:
             iso = private_image(iso, username, args.tailscale, unlock)
         fingerprint = install(
-            iso, firmware, username, password, args.tailscale, unlock, passphrase
+            iso,
+            firmware,
+            username,
+            password,
+            args.tailscale,
+            unlock,
+            passphrase,
+            args.scsi,
         )
         verify(
             firmware,
@@ -529,6 +606,7 @@ def main():
             args.tailscale,
             passphrase,
             args.stream,
+            args.scsi,
         )
 
 

@@ -10,6 +10,7 @@ nix run .#test-fleet
 nix run .#test-iso
 nix run .#test-iso -- --tailscale
 nix run .#test-iso -- --personalized --tailscale
+nix run .#test-iso -- --personalized --scsi
 nix run .#test-iso -- --stream
 ```
 
@@ -29,14 +30,20 @@ nix run .#test-iso -- --stream
   to `/dev/kvm`. Allow 8 GiB guest RAM, about 15 GiB temporary space and
   space for Nix store paths. The test boots an OVMF guest with the read-only
   ISO as USB, no network and a disposable sparse 64 GiB virtual disk. It
-  rejects the USB, cancels once, confirms the actual test install and then
-  refuses the used disk. The second boot omits USB and restricts networking
+  refuses the live media, checks that cancellation leaves the disk unchanged,
+  confirms the install and verifies that the used disk appears for reinstall.
+  The second boot omits live media and restricts networking
   to local SSH forwarding. The test compares the console host key to SSH,
   checks that the chosen username matches the fleet record, verifies sudo
   with the supplied password and checks agent isolation, frozen instructions,
   writable project state, direct and offline Nix commands, disk layout,
   local flake evaluation, Tailscale selection, Sunshine startup and shutdown,
   Moonlight availability and a separate temporary display over SSH.
+* `--scsi` attaches the ISO as a virtual CD-ROM and the target as a VirtIO
+  SCSI disk named `drive-scsi0`. The test creates an old GPT and ext4
+  filesystem in the guest. It checks that a mounted partition blocks
+  selection, compares hashes of both GPT regions and the old filesystem
+  after cancellation, then confirms erasure and boots the replacement OS.
 * `--personalized` builds a private copy with disposable keys and a
   synthetic GitHub credential. It drives the full-screen installer at 80×24,
   unlocks the profile, installs with LUKS2 and types one passphrase at
@@ -53,14 +60,14 @@ nix run .#test-iso -- --stream
 ## Publish a generic ISO
 
 Run [Release live ISO](../.github/workflows/release.yml) from the Actions tab
-on `main` with an unused version such as `v0.1.0-alpha.1`. Alternatively,
+on `main` with an unused version such as `v0.1.0-alpha.2`. Alternatively,
 push a reviewed `vMAJOR.MINOR.PATCH` tag. A suffix such as `-rc.1` marks
 the release as a prerelease. The manual run creates the tag only at
 publication. A regular push to `main` leaves releases unchanged.
 
 The build job has read-only repository access. It checks the flake and
-fleet, builds the generic ISO, runs the offline installation and streaming
-test when KVM is available, then [packages and verifies](../.github/package-iso.sh) the
+fleet, builds the generic ISO, runs the offline USB streaming and encrypted
+SCSI installation tests when KVM is available, then [packages and verifies](../.github/package-iso.sh) the
 numbered parts. A separate publication job checks the artifact and hashes
 again before publishing with the workflow token. It has no private image
 inputs. Never add a personal profile, SSH private key or fleet token to

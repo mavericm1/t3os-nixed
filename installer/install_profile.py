@@ -3,15 +3,39 @@
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 from github_access import validate_tokens
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "nix/operator"))
+from github_repo import REPO, parse_repository
+
 PROFILE = "t3os-profile"
+AGE_HEADER = b"age-encryption.org/v1\n"
 DEFAULT = {"version": 1}
 HOST = re.compile(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 USERNAME = re.compile(r"[a-z][a-z0-9_-]{0,30}")
-REPO = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*")
+
+
+def ask_repository(ui, default="", *, optional=False):
+    label = "Fleet GitHub repository URL"
+    if optional:
+        label += " (optional)"
+    label += "\nUse a link like https://github.com/OWNER/REPO"
+    while True:
+        value = ui.ask(
+            "Fleet repository",
+            label,
+            f"https://github.com/{default}" if default else "",
+            clearable=optional,
+        ).strip()
+        if not value and optional:
+            return None
+        try:
+            return parse_repository(value)
+        except ValueError as error:
+            ui.notice("Invalid repository", str(error))
 
 
 def check_username(value, reserved):
@@ -29,7 +53,7 @@ def check_username(value, reserved):
 
 def public_key(line):
     if not isinstance(line, str) or not re.fullmatch(
-        r"ssh-ed25519 [A-Za-z0-9+/]+=*(?: .*)?", line.strip()
+        r"ssh-ed25519[ \t]+[A-Za-z0-9+/]+=*(?:[ \t]+[^\r\n]*)?", line.strip()
     ):
         raise ValueError("Expected one OpenSSH Ed25519 public key.")
     key = " ".join(line.split()[:2])
@@ -43,6 +67,34 @@ def public_key(line):
     if check.returncode or len(check.stdout.split()) < 2:
         raise ValueError("Invalid Ed25519 public key.")
     return key, check.stdout.split()[1]
+
+
+def public_key_input(value, *, live=False):
+    """Read a single public key. Stored profiles always contain keys, never paths."""
+    value = value.strip()
+    if (
+        value.startswith("-----")
+        or re.match(r"(?:ssh-|ecdsa-|sk-)\S+[ \t]", value)
+        or "\n" in value
+        or "\r" in value
+    ):
+        return public_key(value)
+    if live and not (value.startswith("/") and value.endswith(".pub")):
+        raise ValueError(
+            "Paste one ssh-ed25519 public key or enter an absolute .pub path."
+        )
+    try:
+        path = Path(value).expanduser()
+        if not path.is_file() or path.stat().st_size > 64 * 1024:
+            raise ValueError(
+                "Choose a public key file up to 64 KiB or paste one ssh-ed25519 key."
+            )
+        line = path.read_text()
+    except (OSError, RuntimeError, UnicodeError) as error:
+        raise ValueError(
+            "Could not read the public key file. Check the path or paste the key."
+        ) from error
+    return public_key(line)
 
 
 def validate(data, *, encrypted):
@@ -93,11 +145,17 @@ def validate(data, *, encrypted):
     return data
 
 
-def load(ui, path=Path("/iso") / PROFILE):
+def read_payload(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Expected a regular install profile file.")
     if path.stat().st_size > 64 * 1024:
         raise ValueError("Install profile too large.")
-    raw = path.read_bytes()
-    encrypted = raw.startswith(b"age-encryption.org/v1\n")
+    return path.read_bytes()
+
+
+def load(ui, path=Path("/iso") / PROFILE):
+    raw = read_payload(path)
+    encrypted = raw.startswith(AGE_HEADER)
     if encrypted:
         ui.notice(
             "Private installer",

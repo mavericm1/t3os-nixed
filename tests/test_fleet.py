@@ -16,7 +16,11 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nix/operator"))
 sys.path.insert(0, str(ROOT / "installer"))
+sys.path.insert(0, str(ROOT / "templates/fleet/.github"))
+import agent_policy
 import fleet_preferences
+import fleet_review
+import install
 import proposals
 import secret_files
 import updates
@@ -26,6 +30,7 @@ REPO = "test-owner/fleet"
 URL = f"https://github.com/{REPO}.git"
 run = proposals.run
 output = proposals.output
+configured_repo = proposals.configured_repo
 
 
 def commit(title):
@@ -69,6 +74,7 @@ class Fleet(unittest.TestCase):
         self.prs = []
         self.pushes = []
         self.downloads = []
+        self.transport_tokens = []
         if REAL_NIX:
             run("t3os-init-fleet", self.root, f"https://github.com/{REPO}.git")
             self.assertEqual(
@@ -99,6 +105,7 @@ class Fleet(unittest.TestCase):
         self.enterContext(patch.object(updates, "is_agent", return_value=False))
 
     def transport(self, command, *args, token_file=None):
+        self.transport_tokens.append(token_file)
         if command == "clone":
             self.assertEqual(args[-2], URL)
             run("git", command, *args[:-2], self.remote, args[-1])
@@ -208,7 +215,7 @@ class Fleet(unittest.TestCase):
         self.accept_test_branch()
         with self.assertRaisesRegex(ValueError, "existing entry"):
             proposals.enroll(args)
-        proposals.checkout(REPO, "main", "watch-limit", agent=True)
+        proposals.checkout(REPO, "main", "watch-limit", scope="settings")
         self.assertFalse(Path("settings.nix").stat().st_mode & 0o222)
         Path("settings/hosts/atlas.json").write_text(
             '{"sysctl":{"fs.inotify.max_user_watches":1048576}}\n'
@@ -233,6 +240,314 @@ class Fleet(unittest.TestCase):
                 'c: c.boot.kernel.sysctl."fs.inotify.max_user_watches"',
             )
             self.assertEqual(count, "1048576")
+
+    def installed_agent(self):
+        record = self.root.parent / "atlas"
+        self.machine(record)
+        key = record / "admin.pub"
+        key.write_text(" ".join(key.read_text().split()[:2]) + "\n")
+        (record / "hardware-configuration.nix").write_text("""
+        { modulesPath, ... }:
+        {
+          imports = [ (modulesPath + "/profiles/qemu-guest.nix") ];
+          boot.initrd.availableKernelModules = [ "virtio_scsi" ];
+          boot.initrd.kernelModules = [ ];
+          boot.kernelModules = [ "kvm-intel" ];
+          fileSystems."/boot".device = "/dev/disk/by-uuid/ABCD-1201";
+          fileSystems."/".device = "/dev/mapper/t3os-root";
+          fileSystems."/home".device = "/dev/mapper/t3os-home";
+          fileSystems."/var/lib/t3".device = "/dev/mapper/t3os-data";
+          boot.initrd.luks.devices."t3os-root".device = "/dev/disk/by-uuid/00000000-0000-0000-0000-000000000004";
+          boot.initrd.luks.devices."t3os-home".device = "/dev/disk/by-uuid/00000000-0000-0000-0000-000000000005";
+          boot.initrd.luks.devices."t3os-data".device = "/dev/disk/by-uuid/00000000-0000-0000-0000-000000000006";
+          environment.etc.test.text = throw "unrelated fields must not be evaluated";
+        }
+        """)
+        if REAL_NIX:
+            self.record.rmdir()
+            install.enrollment_record(record, "mira", True, ["46a6"], self.record)
+        else:
+            for filename in proposals.PUBLIC_FILES - {"enrollment.json"}:
+                shutil.copyfile(record / filename, self.record / filename)
+            (self.record / "enrollment.json").write_text('{"version":1,"host":"atlas"}')
+        (self.record / "private.key").write_text("never exported")
+        config = self.root.parent / "managed"
+        config.mkdir()
+        (config / "agent").write_text("fixture-agent")
+        (config / "enrollment").write_text("fixture-operator")
+        (config / "repo").write_text(REPO)
+        self.enterContext(patch.object(proposals, "FLEET", config / "fleet.json"))
+        self.enterContext(patch.object(proposals, "INSTALL_REPO", config / "repo"))
+        self.enterContext(patch.object(proposals, "GITHUB", config))
+        self.enterContext(patch.object(proposals, "ENROLLMENT", self.record))
+        self.enterContext(patch.object(proposals, "is_agent", return_value=True))
+        self.enterContext(patch.object(proposals, "configured_repo", configured_repo))
+        self.enterContext(
+            patch.object(proposals.socket, "gethostname", return_value="atlas")
+        )
+        return SimpleNamespace(
+            repo=None,
+            host=None,
+            user=None,
+            address=None,
+            base=None,
+            prepare=False,
+            publish=False,
+        )
+
+    def test_agent_self_enrolls_only_public_data(self):
+        args = self.installed_agent()
+        proposals.enroll(args)
+        self.assertFalse(self.prs or self.pushes or self.downloads)
+        args.publish = True
+        proposals.enroll(args)
+        self.assertEqual(len(self.prs), 1)
+        self.assertTrue(
+            all(t == proposals.GITHUB / "agent" for t in self.transport_tokens)
+        )
+        head = output("git", "rev-parse", "HEAD")
+        branch = output("git", "branch", "--show-current")
+        agent_policy.check_request(self.base, head, branch, "atlas-bot", ["atlas-bot"])
+        self.assertEqual(
+            {p.name for p in Path("hosts/atlas").iterdir()}, proposals.PUBLIC_FILES
+        )
+        self.assertFalse(Path("settings/hosts/README.md").stat().st_mode & 0o222)
+        self.assertEqual(
+            output("git", "--git-dir", self.remote, "rev-parse", "main"), self.base
+        )
+        if REAL_NIX:
+            data = json.loads(
+                output(
+                    "nix",
+                    "eval",
+                    "--offline",
+                    "--json",
+                    ".#nixosConfigurations.atlas.config",
+                    "--apply",
+                    """c: {
+                  admin = c.t3os.adminUser;
+                  graphics = c.t3os.graphics.xeDeviceIds;
+                  operator = c.services.tailscale.extraSetFlags;
+                  qemu = c.services.qemuGuest.enable;
+                  luks = builtins.attrNames c.boot.initrd.luks.devices;
+                  home = c.fileSystems."/home".device;
+                }""",
+                )
+            )
+            self.assertEqual(
+                data,
+                {
+                    "admin": "mira",
+                    "graphics": ["46a6"],
+                    "operator": ["--operator=agent"],
+                    "qemu": True,
+                    "luks": ["t3os-data", "t3os-home", "t3os-root"],
+                    "home": "/dev/mapper/t3os-home",
+                },
+            )
+        self.accept_test_branch()
+        with self.assertRaisesRegex(ValueError, "existing entry"):
+            proposals.enroll(args)
+
+    def test_self_enrollment_cannot_override_identity_or_send_code(self):
+        args = self.installed_agent()
+        for key, value in (
+            ("host", "umbra"),
+            ("user", "mira"),
+            ("address", "localhost"),
+            ("repo", REPO),
+            ("base", "other"),
+            ("prepare", True),
+        ):
+            request = SimpleNamespace(**(vars(args) | {key: value}))
+            with (
+                self.subTest(key=key),
+                self.assertRaisesRegex(ValueError, "without overrides"),
+            ):
+                proposals.enroll(request)
+        with (
+            patch.object(proposals.socket, "gethostname", return_value="umbra"),
+            self.assertRaisesRegex(ValueError, "hostname"),
+        ):
+            proposals.enroll(args)
+        self.assertFalse(self.transport_tokens)
+        proposals.enroll(args)
+        Path("hosts/atlas/default.nix").write_text("{}")
+        head = commit("Sneak in a new Nix file")
+        with self.assertRaisesRegex(ValueError, "public installer record"):
+            agent_policy.check_request(
+                self.base,
+                head,
+                output("git", "branch", "--show-current"),
+                "atlas-bot",
+                [],
+            )
+        with self.assertRaisesRegex(ValueError, "Protected fleet file"):
+            agent_policy.check_request(
+                self.base, head, "renamed", "Atlas-Bot", ["atlas-bot"]
+            )
+        self.assertFalse(self.prs or self.pushes)
+
+    def test_agent_proposes_graphics_hardware_and_scoped_networking(self):
+        self.machine(self.root / "hosts/atlas")
+        Path("settings/fleet.json").write_text(
+            '{"graphics":{"intelMedia":true},"streaming":{"hardwareEncoding":false}}\n'
+        )
+        Path("hosts/atlas/preferences.json").write_text('{"autoStart":false}\n')
+        self.base = commit("Seed operator defaults")
+        self.accept_test_branch()
+        proposals.checkout(REPO, "main", "xe-profile", scope="settings")
+        file = Path("settings/hosts/atlas.json")
+        file.write_text(
+            json.dumps(
+                {
+                    "graphics": {"xeDeviceIds": ["46a6"]},
+                    "hardware": {"bluetooth": True, "bluetoothPowerOnBoot": False},
+                    "services": {"qemuGuest": True, "tailscale": True},
+                    "networking": {
+                        "wifiPowersave": True,
+                        "interfaces": {"tailscale0": {"tcpPorts": [8443]}},
+                    },
+                    "streaming": {
+                        "hardwareEncoding": True,
+                        "autoStart": True,
+                        "resolution": "1600x900",
+                    },
+                }
+            )
+            + "\n"
+        )
+        head = commit("Request Xe on the virtual function")
+        agent_policy.check_request(
+            self.base, head, output("git", "branch", "--show-current"), "bot", []
+        )
+        proposals.submit(
+            SimpleNamespace(
+                why="Driver selection requires the kernel",
+                scope="atlas VF",
+                rollback="Revert",
+            )
+        )
+        self.assertEqual(len(self.prs), 1)
+        if not REAL_NIX:
+            return
+        data = json.loads(
+            output(
+                "nix",
+                "eval",
+                "--offline",
+                "--json",
+                ".#nixosConfigurations.atlas.config",
+                "--apply",
+                """c: {
+            xe = c.t3os.graphics.xeDeviceIds;
+            intel = c.t3os.graphics.intelMedia;
+            bluetooth = c.hardware.bluetooth.enable;
+            power = c.hardware.bluetooth.powerOnBoot;
+            qemu = c.services.qemuGuest.enable;
+            tailscale = c.services.tailscale.extraSetFlags;
+            wifi = c.networking.networkmanager.wifi.powersave;
+            scoped = builtins.elem 8443 c.networking.firewall.interfaces.tailscale0.allowedTCPPorts;
+            global = builtins.elem 8443 c.networking.firewall.allowedTCPPorts;
+            inherit (c.t3os.streaming) autoStart hardwareEncoding resolution;
+        }""",
+            )
+        )
+        self.assertEqual(
+            data,
+            {
+                "xe": ["46a6"],
+                "intel": True,
+                "bluetooth": True,
+                "power": False,
+                "qemu": True,
+                "tailscale": ["--operator=agent"],
+                "wifi": True,
+                "scoped": True,
+                "global": False,
+                "autoStart": False,
+                "hardwareEncoding": True,
+                "resolution": "1600x900",
+            },
+        )
+        for bad in (
+            {"graphics": {"xeDeviceIds": ["*"]}},
+            {"hardware": {"kernelModules": ["other"]}},
+            {"networking": {"interfaces": {"eth+": {"tcpPorts": [22]}}}},
+            {"services": {"openssh": False}},
+            {"streaming": {"extraApps": [{"cmd": "anything"}]}},
+            {"deployment": {"mode": "automatic"}},
+        ):
+            file.write_text(json.dumps(bad))
+            result = subprocess.run(
+                [
+                    "nix",
+                    "eval",
+                    "--offline",
+                    "--json",
+                    ".#nixosConfigurations.atlas.config.services.tailscale.enable",
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0, bad)
+            self.assertIn("Unsupported fleet settings", result.stderr)
+
+    def test_review_covers_new_removed_unchanged_and_escaped_data(self):
+        info = {"system": "aarch64-linux", "output": "same", "review": {"kernel": "6"}}
+        new = info | {
+            "output": "changed",
+            "review": {"kernel": "7", "name": "</pre><a>"},
+        }
+        jobs, report = fleet_review.plan(
+            {"atlas": info, "retired": info, "same": info},
+            {"atlas": new, "new": info, "same": info},
+        )
+        self.assertEqual(
+            jobs,
+            [
+                {"host": "atlas", "runner": "ubuntu-24.04-arm", "compare": True},
+                {"host": "new", "runner": "ubuntu-24.04-arm", "compare": False},
+            ],
+        )
+        self.assertIn("retired", report)
+        self.assertNotIn("</pre><a>", report)
+        self.assertIn("No host system outputs changed", fleet_review.plan({}, {})[1])
+
+    @unittest.skipUnless(REAL_NIX, "requires Nix")
+    def test_review_real_host_diff(self):
+        for name in ("atlas", "umbra"):
+            self.machine(self.root / "hosts" / name)
+        base = commit("Two managed hosts")
+        Path("settings/hosts/atlas.json").write_text(
+            '{"graphics":{"xeDeviceIds":["46a6"]}}\n'
+        )
+        commit("Change only Atlas")
+        temp = self.root.parent / "runner"
+        temp.mkdir()
+        summary = temp / "summary"
+        outputs = temp / "outputs"
+        with patch.dict(
+            os.environ,
+            {
+                "BASE": base,
+                "RUNNER_TEMP": str(temp),
+                "GITHUB_STEP_SUMMARY": str(summary),
+                "GITHUB_OUTPUT": str(outputs),
+            },
+        ):
+            fleet_review.main("plan")
+            matrix = json.loads(outputs.read_text().split("matrix=", 1)[1])
+            self.assertEqual(
+                matrix["include"],
+                [{"host": "atlas", "runner": "ubuntu-24.04", "compare": True}],
+            )
+            self.assertIn("46a6", summary.read_text())
+            self.assertNotIn("umbra", summary.read_text())
+            if os.environ.get("T3OS_TEST_BUILD") == "1":
+                fleet_review.build("atlas", True, temp / "base-fleet")
+                self.assertIn("Built atlas", summary.read_text())
 
     def test_prepare_older_install_does_not_follow_local_imports(self):
         self.machine(self.record)
@@ -299,15 +614,19 @@ class Fleet(unittest.TestCase):
             "interfaces",
             "resolution",
             "1600x900",
+            "deployment",
+            "next-boot",
             "Review",
         ]
-        ui.ask.return_value = "tailscale0 enp1s0"
+        ui.ask.side_effect = ["tailscale0 enp1s0", "test-admin"]
         ui.confirm.return_value = True
         expected = {
             "t3Code": False,
             "hardwareEncoding": False,
             "interfaces": ["tailscale0", "enp1s0"],
             "resolution": "1600x900",
+            "deployment": "next-boot",
+            "approvers": ["test-admin"],
         }
         if not REAL_NIX:
             self.enterContext(
@@ -323,6 +642,9 @@ class Fleet(unittest.TestCase):
                             "hardwareEncoding": True,
                             "autoStart": False,
                             "interfaces": ["tailscale0"],
+                            "deployment": "manual",
+                            "approvers": [],
+                            "reader": "/run/secrets/t3os-deploy",
                         },
                         expected,
                     ],
@@ -346,7 +668,7 @@ class Fleet(unittest.TestCase):
         )
 
     def test_frozen_files_and_git_history(self):
-        proposals.checkout(REPO, "main", "limits", agent=True)
+        proposals.checkout(REPO, "main", "limits", scope="settings")
         for name in (
             "AGENTS.md",
             "scripts/configure.sh",
@@ -400,6 +722,34 @@ class Fleet(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already chosen"):
             updates.prepare(lock_only=True)
         self.assertFalse(self.prs or self.pushes)
+
+    def test_ci_allows_only_a_refresh_of_the_same_github_input(self):
+        original = {"type": "github", "owner": "test-owner", "repo": "os"}
+
+        def lock(source, rev):
+            Path("flake.lock").write_text(
+                json.dumps(
+                    {
+                        "root": "root",
+                        "nodes": {
+                            "root": {"inputs": {"t3os": "os"}},
+                            "os": {
+                                "original": original,
+                                "locked": source | {"rev": rev},
+                            },
+                        },
+                    }
+                )
+            )
+            return commit("Lock input")
+
+        before = lock(original, "a" * 40)
+        refreshed = lock(original, "b" * 40)
+        branch = "t3os/refresh-lock-test"
+        agent_policy.check_request(before, refreshed, branch, "bot", [])
+        replaced = lock(original | {"owner": "other"}, "c" * 40)
+        with self.assertRaisesRegex(ValueError, "GitHub source"):
+            agent_policy.check_request(before, replaced, branch, "bot", [])
 
     def test_secrets_stay_outside_repository_and_rekey(self):
         host = Path("hosts/atlas")
@@ -493,6 +843,9 @@ class Fleet(unittest.TestCase):
         )
         updates.update(args)
         self.assertEqual(updates.locked_version(), second)
+        self.assertFalse(Path("settings.nix").stat().st_mode & 0o222)
+        self.assertFalse(Path(".github/agent_policy.py").stat().st_mode & 0o222)
+        self.assertTrue(Path("flake.lock").stat().st_mode & 0o200)
         self.assertEqual(
             output("git", "diff", "--name-only", "HEAD^", "HEAD"), "flake.lock"
         )

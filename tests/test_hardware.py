@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "installer"), str(ROOT / "nix/operator")]
+sys.path[:0] = [str(ROOT / "installer"), str(ROOT / "templates/fleet/.github")]
 import facts
 import hardware
 
@@ -95,7 +95,8 @@ class Graphics(unittest.TestCase):
             "options i915 force_probe=!46a6\noptions xe force_probe=46a6\n",
         )
         self.assertEqual(
-            hardware.nix_profile(ids), 't3os.graphics.xeDeviceIds = [ "46a6" ];'
+            hardware.nix_profile(ids),
+            't3os.graphics.xeDeviceIds = lib.mkDefault [ "46a6" ];',
         )
         self.assertEqual(hardware.modprobe_options([]), "")
         with self.assertRaises(ValueError):

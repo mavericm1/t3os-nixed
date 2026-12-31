@@ -1,0 +1,163 @@
+# Deploying reviewed fleet changes
+
+On a fleet with automatic deployment enabled, a human can review and merge
+an agent's PR in GitHub without logging in to each machine. Every host
+pulls its own approved configuration. The agent has no sudo access and
+the GitHub runner has no deployment credential.
+
+**Start with one test machine and keep a working console.** A NixOS
+configuration can run code as root. Review every changed file, including
+the lockfile. The checks below complement repository protections.
+
+| Mode | After an approved merge |
+| --- | --- |
+| `manual` (default) | No host polling. Use [Fleet → Deploy](fleet.md#deploy-one-reviewed-host) or deploy from a workstation. |
+| `next-boot` | The host builds and selects a generation for the next boot. The running system stays active. |
+| `automatic` | The host tries a live activation when boot settings match and makes it persistent after health checks. Boot-sensitive changes wait for the next reboot. |
+
+No mode automatically reboots a machine. A LUKS2 install needs a console
+unlock on every boot. The installer and the portable profile never start
+polling GitHub.
+
+## One-time setup for Atlas
+
+1. Create a [private fleet](fleet.md), protect the base branch and enroll
+   Atlas. A new installation can [propose its own public record](fleet.md#self-enrollment-as-agent).
+   Review the SSH keys, age fingerprint and hardware before merging.
+2. In GitHub, configure [branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
+   or equivalent rules. Require independent PR reviews, dismissal of stale
+   approvals, an up-to-date branch and the **Fleet ready** check from GitHub
+   Actions. Block direct pushes, force pushes, deletions and agent bypass.
+   Protect review policy, workflows, scripts, inventory and lockfile changes.
+   Set `T3OS_AGENT_LOGINS` as described in the [fleet guide](fleet.md#protect-the-repository-before-granting-agent-access).
+   If your repository plan does not support these controls, stay in manual mode.
+3. Give the agent a dedicated GitHub account for proposals. If the agent
+   uses your personal token, PRs appear under your name. You cannot serve
+   as the independent approver of those PRs. Keep all reviewer credentials
+   off the agent and separate from the deployment reader.
+4. Create a separate fine-grained reader token scoped to this fleet only.
+   Grant read access to [Contents](https://docs.github.com/en/rest/branches/branches#get-a-branch),
+   [Pull requests](https://docs.github.com/en/rest/pulls/reviews#list-reviews-for-a-pull-request)
+   and [Actions](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow).
+   Keep the automatic metadata permission. Give it no write access.
+5. As an administrator, [set up SOPS](secrets.md) in a trusted fleet
+   checkout. Run `nix run .#fleet -- secrets edit atlas` and put that token
+   in a top-level YAML field named `t3os-deploy`. The editor handles plaintext.
+   Commit only the encrypted file. Never put the token in the ISO, a Nix
+   expression, an Actions variable or a shell command.
+
+Add the following to `hosts/atlas/default.nix` on your reviewed setup
+branch. For a self-enrolled host, create the file with the complete module
+below. For an existing Nix host record, add only the assignments inside its
+existing module and keep all imports and settings. Use your actual GitHub
+reviewer login. Skip any SOPS declaration you already have.
+
+```nix
+{ ... }:
+{
+  sops.defaultSopsFile = ./secrets.yaml;
+  sops.secrets.t3os-deploy = {
+    owner = "root";
+    mode = "0400";
+  };
+  t3os.deployment = {
+    mode = "next-boot";
+    approvers = [ "YOUR-GITHUB-LOGIN" ];
+    interval = "15min";
+    # extraHealthUnits = [ "my-important-app.service" ];
+  };
+}
+```
+
+Alternatively, after arranging the reader and SOPS declarations, use
+**Fleet → Configure → deployment** to propose the mode and reviewers.
+Use `lib.mkDefault` for shared Nix values that the menu can override.
+The default reader location is `/run/secrets/t3os-deploy`. The service
+checks the owner and permissions of the open file. Never reuse the
+agent's token, including under a different filename.
+
+Review and merge the setup PR. **Deploy it manually once** from your
+[trusted checkout](first-fleet.md#4-deploy-on-the-vm) with `boot`,
+then restart and unlock Atlas. This installs the trust policy, service
+and reader. It also transitions the first generation's partition labels
+to the machine's recorded devices. Leave `/etc/nixos` alone.
+
+## Review and watch a rollout
+
+For example, have the agent propose [a required driver change](fleet.md#agent-workflow).
+The [PR workflow](../templates/fleet/.github/workflows/evaluate.yml)
+checks the history of agent branches, evaluates all hosts with locked
+inputs, compares system output paths with the base revision and builds
+each changed host on an appropriate Linux runner. The Actions summaries
+show selected effective settings and package closure changes. Deleted
+hosts are reported and left running. Review the complete Git diff too.
+
+Use an up-to-date PR branch in the same repository. After its last
+change, have a named reviewer other than the PR author approve that
+exact head. Merge without adding edits. The [reader](../nix/deployment/approved.py)
+requires a protected branch tip, an associated merged PR, a current
+approval, a successful `evaluate.yml` run for that PR and head, and a Git
+tree identical to the approved head. A direct push, stale approval, changed
+merge tree or missing check stops deployment. Use a new reviewed PR to
+recover. The reader considers the latest tip, so it can skip intermediate
+merges while offline. Protect the whole branch history.
+
+The timer starts five minutes after boot and checks every 15 minutes by
+default, with up to two minutes of jitter. It builds this host from a
+fresh root-only checkout in `/var/lib/t3os-deploy` with lock updates and
+import-from-derivation disabled. Only the GitHub and Git readers receive
+the reader token. The host rechecks the branch and approval after building.
+
+Use **Host → Deployments** to see logs or check now. The equivalent
+administrator commands are below.
+
+```sh
+systemctl list-timers t3os-deploy.timer
+sudo systemctl start t3os-deploy.service
+sudo journalctl -u t3os-deploy -u t3os-deploy-verify -n 50 --no-pager
+sudo cat /var/lib/t3os-deploy/status.json
+```
+
+A staged or interrupted update has a `pending.json` in the same directory.
+A manually selected different system profile blocks further updates.
+Once a revision has been applied or rolled back, the timer skips that SHA.
+For a safe initial rollout, put only one host in `automatic` mode. Check
+application behavior and remote connectivity before enabling more machines.
+
+## Health checks and recovery
+
+The [activation service](../nix/deployment/activate.py) compares the
+booted kernel, initrd, modules, firmware, kernel arguments, mount tables
+and selected driver settings. A change in those inputs requires a reboot.
+For other changes, `automatic` uses a [NixOS trial activation](https://nixos.org/manual/nixos/stable/#sec-upgrading),
+then checks the running generation, SSH, the Nix daemon socket, Tailscale
+when enabled and any `extraHealthUnits`. Each must be active within 60
+seconds. Choose long-running units that start during boot.
+
+* A failed live trial switches back to the exact previous generation.
+  The service also records an interrupted transaction for recovery.
+* A staged update is verified after an administrator-initiated reboot.
+  If the verifier runs and health fails, it restores the previous boot
+  default. **Reboot again at the console** to load the previous kernel.
+* If the new OS cannot reach the verifier, use the boot menu to choose
+  a known-good generation. Boot verification cannot detect every network
+  failure. A running daemon does not guarantee a reachable SSH connection
+  or an authenticated tailnet.
+* To pause polling, run `sudo systemctl stop t3os-deploy.timer`. A running
+  deployment can still finish. For a persistent pause, set the host's
+  mode to `manual` in a reviewed change. Revert the faulty change through
+  a new PR. Retain working generations and backups. OS rollback cannot
+  restore application data or reverse a disk format.
+
+## Existing fleet repositories
+
+An OS input update brings in the [NixOS service](../nix/modules/deployment.nix).
+It does not replace operator-owned template files in an existing fleet.
+Compare your files with the [fleet starter](../templates/fleet) and merge
+the changes through operator PRs. Bring in `.github/agent_policy.py`,
+`.github/facts.py` and `.github/fleet_review.py` first. The new workflow
+loads those files from its trusted base commit, so update `evaluate.yml`
+in a subsequent PR. Merge the inventory logic in `flake.nix` without
+changing your own `inputs.t3os.url`, along with `settings.nix`,
+`preferences.nix` and the settings guide. Existing Nix records remain
+usable. For a customized installation, use the [operator enrollment path](hardware.md#enroll-a-customized-machine).

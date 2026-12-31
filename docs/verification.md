@@ -7,10 +7,12 @@ nix flake check --no-update-lock-file
 nix flake check --all-systems --no-build --no-update-lock-file \
   --option allow-import-from-derivation false
 nix run .#test-fleet
+T3OS_TEST_BUILD=1 nix run .#test-fleet -- Fleet.test_review_real_host_diff
+nix build --no-link .#test-deployment
 nix run .#test-iso
 nix run .#test-iso -- --tailscale
 nix run .#test-iso -- --personalized --tailscale
-nix run .#test-iso -- --personalized --scsi
+nix run .#test-iso -- --personalized --scsi --tailscale
 nix run .#test-iso -- --stream
 ```
 
@@ -27,9 +29,21 @@ nix run .#test-iso -- --stream
 * [Fleet integration tests](../tests/test_fleet.py) use disposable local Git
   repositories, a real two-host Nix evaluation, SOPS and throwaway age
   recipients. They exercise the enrollment preview, proposal branches,
-  administrator preferences, invalid changes, recipient rotation, snapshot updates, migration to a
+  data-only self-enrollment, administrator preferences, scoped network
+  settings, graphics, invalid changes, recipient rotation, snapshot updates, migration to a
   Git input and a lockfile-only update. GitHub and remote record reads are
-  simulated. No real pull request or login is needed.
+  simulated. No real pull request or login is needed. The optional
+  `T3OS_TEST_BUILD=1` run executes the CI planner and builds and compares
+  both systems for a single changed host in a two-host fleet.
+* [Deployment tests](../tests/test_deployment.py) check the approval
+  rules with simulated API responses and fetch a real temporary Git tree.
+  They exercise moved branches, withdrawn reviews, failed checks, token
+  permissions, interrupted activation and a failed boot health check.
+  The [UEFI deployment VM](../tests/deployment.nix) uses prebuilt test
+  generations in place of the GitHub checkout and build. It exercises
+  real systemd activation, rolls back when a required unit is missing,
+  checks that a failed commit stays blocked and reboots into a staged
+  kernel argument change. It requires KVM on x86-64 Linux.
 * [USB acceptance tests](../tests/usb.py) require x86-64 Linux with access
   to `/dev/kvm`. Allow 8 GiB guest RAM, about 15 GiB temporary space and
   space for Nix store paths. The test boots an OVMF guest with the read-only
@@ -46,6 +60,11 @@ nix run .#test-iso -- --stream
   local flake evaluation, Tailscale selection, Sunshine startup and shutdown,
   Moonlight availability and a separate temporary display over SSH.
   It checks the reduced Facter record and software encoding fallback.
+  The agent evaluates a temporary fleet with the four public enrollment
+  files and compares it with the administrator's installed hardware record.
+  With `--tailscale` the unprivileged agent changes a local preference,
+  the administrator reverses it using password-protected sudo and the
+  agent retains operator access after a daemon restart.
   Without a guest channel, the QEMU guest agent must stay inactive.
 * `--scsi` attaches the ISO as a virtual CD-ROM and the target as a VirtIO
   SCSI disk named `drive-scsi0`. The test creates an old GPT and ext4
@@ -72,14 +91,14 @@ nix run .#test-iso -- --stream
 ## Publish a generic ISO
 
 Run [Release live ISO](../.github/workflows/release.yml) from the Actions tab
-on `main` with an unused version such as `v0.1.0-alpha.4`. Alternatively,
+on `main` with an unused version such as `v0.1.0-alpha.5`. Alternatively,
 push a reviewed `vMAJOR.MINOR.PATCH` tag. A suffix such as `-rc.1` marks
 the release as a prerelease. The manual run creates the tag only at
 publication. A regular push to `main` leaves releases unchanged.
 
 The build job has read-only repository access. It checks the flake and
-fleet, builds the generic ISO, runs the offline USB streaming and encrypted
-SCSI installation tests when KVM is available, then [packages and verifies](../.github/package-iso.sh) the
+fleet, builds the generic ISO, runs the deployment VM, offline USB streaming
+and encrypted SCSI installation tests when KVM is available, then [packages and verifies](../.github/package-iso.sh) the
 numbered parts. A separate publication job checks the artifact and hashes
 again before publishing with the workflow token. It has no private image
 inputs. Never add a personal profile, SSH private key or fleet token to

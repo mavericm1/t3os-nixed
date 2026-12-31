@@ -37,6 +37,9 @@ def current(host):
             streaming = c.t3os.streaming.enable;
             inherit (c.t3os.streaming) autoStart resolution interfaces;
             hardwareEncoding = c.t3os.streaming.hardwareEncoding or null;
+            deployment = c.t3os.deployment.mode or null;
+            approvers = c.t3os.deployment.approvers or [];
+            reader = c.t3os.deployment.tokenFile or null;
         }""",
             env=proposals.nix_environment(),
         )
@@ -71,6 +74,8 @@ def edit(ui, host, config, saved):
                 ("Review", "Check changes and preview the PR"),
             ]
         )
+        if values.get("deployment"):
+            items.insert(-1, ("deployment", "Deployment   " + values["deployment"]))
         if saved:
             items.append(("Reset", "Remove these overrides and inherit fleet settings"))
         action = ui.choose(
@@ -99,6 +104,34 @@ def edit(ui, host, config, saved):
                 "Sunshine virtual display",
                 [(r, f"{r.replace('x', ' × ')} pixels") for r in RESOLUTIONS],
             )
+        elif action == "deployment":
+            mode = ui.choose(
+                "Reviewed deployment",
+                f"Automatic modes need a protected branch, independent PR approval, "
+                f"passing fleet checks and a root-only reader token at {values['reader']}.",
+                [
+                    ("manual", "Administrator stages each deployment"),
+                    ("automatic", "Test live when safe, stage boot changes"),
+                    ("next-boot", "Stage only, never reboot automatically"),
+                ],
+            )
+            if mode != "manual" and not values["approvers"]:
+                logins = ui.ask(
+                    "Trusted reviewers",
+                    "GitHub usernames allowed to approve system changes. "
+                    "Separate with spaces. Use human accounts independent of the agent.",
+                ).split()
+                if not logins or not all(
+                    re.fullmatch("[A-Za-z0-9][A-Za-z0-9-]{0,38}", login)
+                    for login in logins
+                ):
+                    raise ValueError(
+                        "Enter at least one GitHub username without an @ prefix."
+                    )
+                changes["approvers"] = list(dict.fromkeys(logins))
+            if mode == "manual":
+                changes.pop("approvers", None)
+            changes["deployment"] = mode
         elif action == "Reset":
             return {}
         elif action == "Review":
@@ -115,7 +148,9 @@ def configure(ui, repo, base):
             if proposals.HOST.fullmatch(d.name)
             and d.is_dir()
             and not d.is_symlink()
-            and (d / "default.nix").is_file()
+            and any(
+                (d / record).is_file() for record in ("default.nix", "enrollment.json")
+            )
         ]
         host = ui.choose("Select host", repo, hosts)
         file = Path("hosts", host, "preferences.json")

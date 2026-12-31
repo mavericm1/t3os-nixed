@@ -36,7 +36,9 @@ agent credential. Set the Actions variable `T3OS_AGENT_LOGINS` to the JSON
 array of your agent accounts. Use GitHub push rules to protect sensitive
 paths wherever supported. No deployment secrets belong in PR CI.
 
-After merging, adopt one machine at a time from a clean reviewed checkout.
+The **Fleet ready** check evaluates all hosts and builds changed NixOS
+systems. Review the Actions summaries alongside the full diff. After
+merging, adopt one machine at a time from a clean reviewed checkout.
 
 ```sh
 admin=$(nix eval --raw .#nixosConfigurations.atlas.config.t3os.adminUser)
@@ -49,6 +51,20 @@ ssh -t "$admin@atlas.local" sudo systemctl reboot
 Use `boot` for the first transition from partition labels to disk UUIDs.
 Verify the new generation before continuing with other machines. If you chose
 LUKS2 during installation, arrange console access to unlock each reboot.
+
+Deployment defaults to manual. To enable `next-boot` or `automatic` for
+an individual machine, follow the [reviewed deployment guide](https://github.com/mavericm1/t3os-nixed/blob/main/docs/deployment.md).
+Use a separate root-only reader and trusted human GitHub reviewers.
+
+## Self-enrollment
+
+On a new machine installed with this repository URL, the agent can run
+`t3os-fleet enroll`, then `t3os-fleet enroll --publish`. The helper can add
+one new public record containing `enrollment.json`, `facter.json`,
+`admin.pub` and `age.pub`. Compare the keys, recipient fingerprint, devices
+and hardware to the installation console. The OS input supplies the machine
+module. Administrators can add a `hosts/<name>/default.nix` for their own
+configuration. Customized older installations use operator enrollment.
 
 ## Agent proposals
 

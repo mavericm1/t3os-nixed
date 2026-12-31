@@ -26,6 +26,7 @@ let
   on = existing true;
   machine = self.nixosConfigurations.bootstrap.config;
   live = self.nixosConfigurations.live.config;
+  targets = self.nixosConfigurations.live._module.specialArgs.targets;
   fleet = self.lib.mkFleet {
     common = [
       {
@@ -36,6 +37,11 @@ let
     hosts = {
       atlas = {
         t3os.adminUser = "mira";
+        t3os.deployment = {
+          mode = "automatic";
+          approvers = [ "test-admin" ];
+          extraHealthUnits = [ "example.service" ];
+        };
         t3os.graphics.xeDeviceIds = [ "46a6" ];
         hardware.facter.report = {
           virtualisation = "kvm";
@@ -72,6 +78,10 @@ let
         nixpkgs.hostPlatform = lib.mkDefault "aarch64-linux";
         t3os.streaming.enable = false;
         t3os.adminUser = "dev-user";
+        t3os.deployment = {
+          mode = "next-boot";
+          approvers = [ "test-admin" ];
+        };
         t3os.server.version = "0.1.18";
       };
     };
@@ -90,6 +100,21 @@ assert !(on.users.users ? operator) && !on.services.openssh.enable;
 assert !(on.systemd.user.services ? t3os);
 assert !live.services.openssh.enable && live.services.qemuGuest.enable;
 assert machine.security.sudo.wheelNeedsPassword;
+assert !(machine.systemd.timers ? t3os-deploy);
+assert !(on.systemd.services ? t3os-deploy-verify);
+assert !(bare.systemd.timers ? t3os-deploy);
+assert bare.t3os.deployment.mode == "manual";
+assert atlas.systemd.services.t3os-deploy.serviceConfig.User == "root";
+assert atlas.systemd.services.t3os-deploy.restartIfChanged == false;
+assert atlas.systemd.timers.t3os-deploy.timerConfig.OnUnitInactiveSec == "15min";
+assert fleet.nova.config.systemd.timers ? t3os-deploy;
+assert
+  (builtins.fromJSON atlas.environment.etc."t3os/deployment.json".text).healthUnits == [
+    "sshd.service"
+    "nix-daemon.socket"
+    "example.service"
+  ];
+assert !(builtins.fromJSON atlas.environment.etc."t3os/fleet.json".text ? deployment);
 assert machine.t3os.adminUser == null && !(machine.users.users ? operator);
 assert machine.users.users.agent.uid == 1001;
 assert lib.all (u: u.uid != 1000) (builtins.attrValues machine.users.users);
@@ -129,6 +154,19 @@ assert !(builtins.elem 47990 machine.networking.firewall.interfaces.tailscale0.a
 assert !(builtins.elem 47989 machine.networking.firewall.allowedTCPPorts);
 assert !(fleet.nova.config.systemd.services ? t3os-sunshine);
 assert !machine.services.tailscale.enable;
+assert machine.services.tailscale.extraSetFlags == [ ];
+assert !(machine.systemd.services ? tailscaled-set);
+assert lib.all
+  (
+    target:
+    target.services.tailscale.extraSetFlags == [ "--operator=agent" ]
+    && target.systemd.services ? tailscaled-set
+    && target.security.sudo.wheelNeedsPassword
+  )
+  [
+    targets.plain-tailnet
+    targets.encrypted-tailnet
+  ];
 assert fleet.atlas.pkgs.stdenv.hostPlatform.system == "x86_64-linux";
 assert fleet.atlas.config.users.users.mira.isNormalUser;
 assert fleet.atlas.config.users.users.mira.uid == 1000;

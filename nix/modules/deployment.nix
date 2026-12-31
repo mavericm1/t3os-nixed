@@ -1,0 +1,144 @@
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.t3os.deployment;
+  fleet = config.t3os.fleet;
+  enabled = cfg.mode != "manual";
+  state = "t3os-deploy";
+  # Compare stable configuration values, not per-generation /etc paths.
+  rebootSettings = {
+    inherit (config.boot) kernelModules blacklistedKernelModules extraModprobeConfig;
+    inherit (config.t3os.graphics) xeDeviceIds intelMedia;
+    inherit (config.hardware.graphics) enable;
+    graphicsPackages = map toString config.hardware.graphics.extraPackages;
+    loader = config.boot.loader.systemd-boot.enable;
+  };
+  policy = {
+    inherit (cfg) mode approvers tokenFile;
+    inherit (fleet) repository baseBranch;
+    host = config.networking.hostName;
+    healthUnits = lib.unique (
+      [
+        "sshd.service"
+        "nix-daemon.socket"
+      ]
+      ++ lib.optional config.services.tailscale.enable "tailscaled.service"
+      ++ cfg.extraHealthUnits
+    );
+    bootProfile = builtins.hashString "sha256" (builtins.toJSON rebootSettings);
+  };
+  common = {
+    # Activation may change these very units. Finish the transaction on the
+    # immutable program that started it, just like NixOS's nixos-upgrade.
+    restartIfChanged = false;
+    unitConfig.X-StopOnRemoval = false;
+    environment = config.nix.envVars // {
+      HOME = "/root";
+      inherit (config.environment.sessionVariables) NIX_PATH;
+    };
+    path = [
+      config.nix.package.out
+      config.systemd.package
+      pkgs.gitMinimal
+      pkgs.gh
+      pkgs.coreutils
+      pkgs.gnugrep
+      pkgs.util-linux
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "root";
+      StateDirectory = state;
+      StateDirectoryMode = "0700";
+      TimeoutStartSec = "2h";
+    };
+  };
+  program = "${pkgs.python3}/bin/python3 -Esu ${../deployment}/deploy.py";
+in
+{
+  options.t3os.deployment = {
+    mode = lib.mkOption {
+      type = lib.types.enum [
+        "manual"
+        "automatic"
+        "next-boot"
+      ];
+      default = "manual";
+      description = "Pull reviewed fleet merges. Automatic tests live when safe. Next-boot never switches live.";
+    };
+    approvers = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "[A-Za-z0-9][A-Za-z0-9-]{0,38}");
+      default = [ ];
+      description = "Independent GitHub users whose approval of the current PR head permits deployment.";
+    };
+    tokenFile = lib.mkOption {
+      type = lib.types.strMatching "/run/secrets/[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*";
+      default = "/run/secrets/t3os-deploy";
+      description = "Private root-only runtime file containing a dedicated read-only GitHub token.";
+    };
+    interval = lib.mkOption {
+      type = lib.types.strMatching "[1-9][0-9]*(min|h|d)";
+      default = "15min";
+      description = "Time between checks for reviewed fleet changes, plus a random delay.";
+    };
+    extraHealthUnits = lib.mkOption {
+      type = lib.types.listOf (
+        lib.types.strMatching "[a-zA-Z0-9][a-zA-Z0-9@_:+.-]*[.](service|socket|target|mount)"
+      );
+      default = [ ];
+      description = "Extra mandatory systemd units to check before accepting a generation.";
+    };
+  };
+
+  config = lib.mkIf (config.t3os.adminUser != null) {
+    assertions = [
+      {
+        assertion = !enabled || (fleet.repository != null && cfg.approvers != [ ]);
+        message = "Unattended T3OS deployments require a fleet repository and trusted GitHub approvers.";
+      }
+      {
+        assertion = !enabled || cfg.tokenFile != fleet.tokenFile;
+        message = "The deployment reader cannot share the agent proposal credential.";
+      }
+      {
+        assertion = !enabled || !config.system.autoUpgrade.enable;
+        message = "Choose a single automatic upgrade service for this machine.";
+      }
+    ];
+    environment.etc."t3os/deployment.json".text = builtins.toJSON policy;
+    systemd.timers.t3os-deploy = lib.mkIf enabled {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "5min";
+        OnUnitInactiveSec = cfg.interval;
+        RandomizedDelaySec = "2min";
+      };
+    };
+    systemd.services.t3os-deploy = lib.mkIf enabled (
+      lib.recursiveUpdate common {
+        description = "Build a reviewed T3OS fleet revision for this machine";
+        wants = [ "network-online.target" ];
+        after = [
+          "network-online.target"
+          "sops-nix.service"
+          "t3os-deploy-verify.service"
+        ];
+        onFailure = [ "t3os-deploy-verify.service" ];
+        serviceConfig.ExecStart = "${program} pull";
+      }
+    );
+    # A staged generation can itself turn automatic updates off. Keep the
+    # boot verifier available in manual mode. It never fetches a revision.
+    systemd.services.t3os-deploy-verify = lib.recursiveUpdate common {
+      description = "Check a staged T3OS generation or recover an interrupted switch";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "network.target" ] ++ policy.healthUnits;
+      unitConfig.ConditionPathExists = "/var/lib/${state}/pending.json";
+      serviceConfig.ExecStart = "${program} verify";
+    };
+  };
+}

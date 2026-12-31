@@ -3,7 +3,8 @@
 Keep the OS distribution and the private fleet in separate repositories.
 The OS flake supplies modules and trusted tools. Your fleet pins a version
 and owns the inventory, roles, network policy, encrypted secrets and review
-rules. GitHub is the review point. A merge does not contact any machine.
+rules. GitHub is the review point. Deployment is manual by default.
+Opted-in machines [pull approved merges](deployment.md) on their own schedule.
 
 If you have a running VM and an empty repository, follow the
 [first fleet walkthrough](first-fleet.md) from that VM. It covers the
@@ -82,7 +83,8 @@ The starter uses the following structure.
 flake.nix                         automatic inventory and OS input
 flake.lock                        selected OS and transitive input revisions
 common.nix                        shared operator policy
-hosts/atlas/default.nix           host policy and imports
+hosts/atlas/enrollment.json       machine data for self-enrolled hosts
+hosts/atlas/default.nix           host policy and imports, optional with enrollment.json
 hosts/atlas/hardware-configuration.nix
 hosts/atlas/facter.json           filtered hardware data on newer installs
 hosts/atlas/machine.nix           boot and storage policy
@@ -98,7 +100,10 @@ settings/hosts/atlas.json         optional per-host overrides
 t3os-nixed/                       only for a locally copied distribution
 ```
 
-Every direct child directory of `hosts/` becomes one machine. Keep reusable
+Self-enrollment uses `enrollment.json` in place of the three generated Nix
+files. The OS input supplies the [trusted host module](../nix/enrolled-host.nix).
+An administrator can add a `default.nix` beside that record for secrets and
+local overrides. Every direct child directory of `hosts/` becomes one machine. Keep reusable
 role modules outside that directory, for example `roles/builder.nix`.
 Import a role in the relevant host's `imports` list or use `common.nix`
 for the whole fleet. Retain the original `system.stateVersion` when updating.
@@ -114,15 +119,17 @@ sharing storage between machines installed with different versions.
 
 ## Protect the repository before granting agent access
 
-* Require PRs, human review, stale-review dismissal and the evaluation check
+* Require PRs, human review, stale-review dismissal and the **Fleet ready** check
   on `main`. Block direct pushes, force pushes, deletion and bypass by agent
   accounts. Use [branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
   and require operator approval for sensitive paths with
   [CODEOWNERS](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
 * On plans that support [push rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets),
-  restrict changes to `.github/`, `t3os-nixed/`, `hosts/`, `roles/`, Nix
+  restrict changes to `.github/`, `t3os-nixed/`, `roles/`, Nix
   modules, scripts, instructions and operator recipients to operators.
-  Allow agent branches only for the JSON settings and reviewed lock updates.
+  Protect existing host records and administrator preferences. If enabling
+  agent enrollment, allow the four new public files described below.
+  Limit other agent work to JSON settings and reviewed lock updates.
   Allow the human enrollment and distribution maintenance identities to
   write their required paths.
 * Give each machine a distinct, revocable identity. For automated proposals,
@@ -132,7 +139,9 @@ sharing storage between machines installed with different versions.
   the agent account. [Provision the token at runtime](secrets.md#proposal-credential).
 * The starter uses read-only `pull_request` CI, a non-persistent checkout,
   pinned actions and no deployment secrets. It evaluates the locked fleet
-  with import-from-derivation disabled. Set the Actions repository variable
+  with import-from-derivation disabled, builds each changed host and
+  reports selected settings and closure differences in the job summaries.
+  Set the Actions repository variable
   `T3OS_AGENT_LOGINS` to a JSON array such as `["atlas-bot","nova-bot"]`
   so the commit scope check also applies when those authors use other branch
   names. The check always covers `t3os/agent-*` and `t3os/refresh-lock-*`.
@@ -147,6 +156,35 @@ account. If those controls are unavailable, keep repository write credentials
 with the operator and review changes locally.
 
 ## Enroll a machine
+
+### Self-enrollment as agent
+
+On alpha.5 or newer media, enter the fleet repository URL during install.
+Use the current fleet starter. An older private fleet needs the
+[template updates](deployment.md#existing-fleet-repositories).
+Arrange access using the agent's GitHub account or proposal credential.
+From the installed `agent` account, run the preview, inspect it and then
+publish when authorized.
+
+```sh
+t3os-fleet enroll
+t3os-fleet enroll --publish
+```
+
+The helper reads the root-owned `/etc/t3os/enrollment` directory. It
+can add exactly `enrollment.json`, `admin.pub`, `age.pub` and `facter.json`
+under the local hostname, in one commit. It refuses existing entries,
+alternate repos, remote hosts, branch overrides and `--prepare`. No
+administrator token, SSH connection or sudo is required. The configured
+repository is available before the first fleet rebuild. No PR opens
+without `--publish`.
+
+The helper cannot establish the machine's identity to GitHub on its own.
+Compare the proposed SSH keys, age fingerprint, disk identifiers and
+hardware against independent installation records. A host customized
+after installation needs the administrator path below.
+
+### Administrator enrollment
 
 Choose **Enroll** and paste the private fleet repository URL. Run the menu
 locally on the new machine or enter its hostname, username and address on
@@ -203,7 +241,8 @@ offline recovery snapshot.
 Use **Fleet → Configure** with your administrator GitHub CLI login. Pick
 the machine in the trusted fleet. The menu reads the evaluated configuration
 and lets you change Tailscale, T3 Code, [streaming](streaming.md), startup,
-hardware encoding, display size and trusted Moonlight interfaces. **Review** evaluates the
+hardware encoding, display size, trusted Moonlight interfaces and
+[deployment mode](deployment.md). **Review** evaluates the
 fleet and shows the diff. Confirm separately to publish the PR.
 
 Only modified values are written to `hosts/<name>/preferences.json`.
@@ -250,13 +289,18 @@ current limit.
 ```
 
 Only `settings/fleet.json` and `settings/hosts/<enrolled-name>.json` are
-accepted by `submit`. [The schema](../templates/fleet/settings.nix) permits
-service enable flags, numeric sysctls and TCP/UDP port lists. The local
-values override the matching fleet keys. Opening a firewall port can expose
+accepted by `submit`. The [settings guide](../templates/fleet/settings/hosts/README.md)
+lists approved services, numeric sysctls, graphics and hardware choices,
+streaming and network settings. For an Intel virtual function confirmed
+to need Xe, an agent can propose `{"graphics":{"xeDeviceIds":["46a6"]}}`.
+Check the selected driver in the PR and plan a reboot.
+Local values override matching fleet keys. Opening a firewall port can expose
 a service to every reachable interface. Request only the required scope.
 Operators handle other settings, instructions, role definitions and scripts.
 
-The agent account reads `/etc/t3os/fleet.json`. A portable user can supply
+The agent account reads `/etc/t3os/fleet.json`, falling back to the
+installer's `/etc/t3os/enroll-repository` before first deployment.
+A portable user can supply
 `~/.config/t3os/fleet.json` with `{"repository":"example-org/my-fleet","baseBranch":"main"}`
 and authenticate `gh`. The local helper checks the remote, branch ancestry,
 committed paths, clean tree and evaluated inventory. It pushes the checked

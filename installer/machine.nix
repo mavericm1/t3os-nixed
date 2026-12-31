@@ -1,10 +1,16 @@
 # Kept with each machine record. It also applies to the prebuilt first generation.
-{ config, ... }:
+{ config, lib, ... }:
 {
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = false;
   boot.loader.systemd-boot.configurationLimit = 8;
   zramSwap.enable = true;
+
+  # Linux tailscaled has one operator. The human uses password-protected
+  # sudo. Reapply on startup even when the USB could not reach the tailnet.
+  services.tailscale.extraSetFlags = lib.mkIf config.services.tailscale.enable [
+    "--operator=${config.t3os.user}"
+  ];
 
   # Worktrees and caches share /home. T3 Code can keep writing when it fills up.
   systemd.tmpfiles.rules = [

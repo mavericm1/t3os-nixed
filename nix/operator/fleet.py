@@ -15,7 +15,9 @@ def main():
     cmds = parser.add_subparsers(dest="command", required=True)
 
     enroll = cmds.add_parser(
-        "enroll", help="prepare a public machine record for a fleet PR"
+        "enroll",
+        help="prepare a public machine record for a fleet PR",
+        description="As agent, run enroll with no overrides to preview this machine's public installer record. Add --publish to submit it. Administrators can also enroll remote hosts or customize records.",
     )
     enroll.add_argument(
         "repo",
@@ -29,7 +31,7 @@ def main():
     enroll.add_argument(
         "--user", help="login chosen during install, defaults to your SSH configuration"
     )
-    enroll.add_argument("--base", default="main", help="fleet branch, default main")
+    enroll.add_argument("--base", help="fleet branch, default main")
     mode = enroll.add_mutually_exclusive_group()
     mode.add_argument(
         "--prepare",
@@ -95,7 +97,7 @@ def main():
     args = parser.parse_args()
     if getattr(args, "repo", None) is not None:
         args.repo = parse_repository(args.repo)
-    if args.command in {"enroll", "secrets"}:
+    if args.command == "secrets":
         proposals.require_operator()
     if args.command == "enroll":
         proposals.enroll(args)
@@ -103,7 +105,7 @@ def main():
         updates.update(args)
     elif args.command == "start":
         repo, base, token = proposals.configured_repo()
-        proposals.checkout(repo, base, args.topic, token, agent=True)
+        proposals.checkout(repo, base, args.topic, token, scope="settings")
     elif args.command == "check":
         proposals.check()
     elif args.command == "submit":

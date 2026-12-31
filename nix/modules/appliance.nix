@@ -11,6 +11,7 @@ in
   imports = [
     ./host.nix
     ./admin.nix
+    ./deployment.nix
     ./github.nix
     ./graphics.nix
     ./streaming.nix

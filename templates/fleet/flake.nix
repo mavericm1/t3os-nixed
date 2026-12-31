@@ -15,14 +15,23 @@
       nixosConfigurations = t3os.lib.mkFleet {
         common = [ ./common.nix ];
         hosts = builtins.listToAttrs (
-          map (name: {
-            inherit name;
-            value.imports = [
-              (./hosts + "/${name}")
-              (import ./settings.nix name)
-              (import ./preferences.nix name)
-            ];
-          }) names
+          map (
+            name:
+            let
+              dir = ./hosts + "/${name}";
+              enrolled = builtins.pathExists (dir + "/enrollment.json");
+            in
+            {
+              inherit name;
+              value.imports =
+                (if enrolled then [ (t3os.lib.enrolledHost name dir) ] else [ ])
+                ++ (if !enrolled || builtins.pathExists (dir + "/default.nix") then [ dir ] else [ ])
+                ++ [
+                  (import ./settings.nix name)
+                  (import ./preferences.nix name)
+                ];
+            }
+          ) names
         );
       };
       packages = builtins.mapAttrs (_: p: { inherit (p) fleet; }) t3os.packages;

@@ -22,8 +22,8 @@ fingerprint and choose whether to add another key. Never paste a private key.
 
 The **base ISO supplies the installer**. Changing the management tool alone
 leaves the installer on previously written media unchanged. To pick up
-the guest agent, secondary GPU detection, VirtIO SCSI support and
-administrator UID 1000, use a generic image from `v0.1.0-alpha.4` or later,
+agent self-enrollment, local Tailscale operator access and the previous
+hardware improvements, use a generic image from `v0.1.0-alpha.5` or later,
 or leave the base field blank for a fresh build.
 
 Choose **ISO → Refresh**, select your existing private ISO, then choose the
@@ -62,7 +62,7 @@ nix run github:mavericm1/t3os-nixed#custom-iso -- \
 | `--repo URL` | Set the private fleet. GitHub clone addresses and `OWNER/REPO` also work. Required for GitHub provisioning. |
 | `--ssh-key FILE.pub` or `--ssh-key "ssh-ed25519 …"` | Repeat for up to 16 OpenSSH Ed25519 public keys. Comments and duplicate keys are removed. These authorize both the administrator and `agent`. |
 | `--encrypt`, `--no-encrypt` | Suggest the disk encryption choice. Choose the passphrase at installation. |
-| `--tailscale`, `--no-tailscale` | Suggest joining a tailnet. Login and approval remain interactive. |
+| `--tailscale`, `--no-tailscale` | Suggest joining a tailnet. Enabling it makes `agent` the [local operator](installer.md#local-tailscale-access). Login and approval remain interactive. |
 | `--github` | Ask for one token usable for enrollment and agent GitHub operations. |
 | `--separate-github` | Ask for different enrollment and agent tokens. Recommended for fleets. |
 | `--output FILE.iso` | Create a new file, default `t3os-nixed-private.iso`. Existing files are refused. |

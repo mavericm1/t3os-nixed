@@ -30,11 +30,11 @@ Download**. Choose a tag from [Releases](https://github.com/mavericm1/t3os-nixed
 You can also use the following command in a new directory.
 
 ```sh
-nix run github:mavericm1/t3os-nixed/v0.1.0-alpha.4#download-iso -- v0.1.0-alpha.4
+nix run github:mavericm1/t3os-nixed/v0.1.0-alpha.5#download-iso -- v0.1.0-alpha.5
 ```
 
 Without Nix, download `download-iso.py` from the same release, inspect it
-and run `python3 download-iso.py v0.1.0-alpha.4` with Python 3.8 or newer.
+and run `python3 download-iso.py v0.1.0-alpha.5` with Python 3.8 or newer.
 On Windows use `py -3` in place of `python3`. Substitute the release tag
 you want. The helper streams the numbered parts into a single file and
 checks both the individual hashes and the complete ISO against `SHA256SUMS`.
@@ -111,8 +111,10 @@ missing transport value.
    key or check the preset fingerprints. Paste the optional GitHub repository
    URL for enrollment. A private image asks separately before
    granting GitHub access to enrollment and agent processes.
-5. Choose whether to enable Tailscale. If enabled, the installer offers an
-   interactive login after installing the system.
+5. Choose whether to enable Tailscale. Enabling it makes `agent` the
+   device's local operator. Every process under that account can change
+   the connection or disconnect it. The installer offers an interactive
+   login after installing the system.
 6. Choose whether to encrypt the system, home and T3 data with LUKS2.
    The installer scans [graphics and VM hardware](hardware.md). In a VM
    it may offer Xe for a compatible Intel GPU. Leave the default **No**
@@ -180,15 +182,39 @@ If the machine was offline, sign in at the console with your username and
 password. Run `t3os-manage` and choose **Host → Status** to inspect the
 machine, **Host → Network** for Wi-Fi or **Host → Tailscale** to finish
 login. The equivalent network commands are `sudo nmtui` and
-`sudo tailscale up`. Check the connection with `tailscale status`. The installer
+`sudo tailscale up --operator=agent` for a new offline install. Check the
+connection with `tailscale status`. The installer
 runs a temporary daemon with state on the target volume. It neither enrolls
 the USB itself nor stores a reusable Tailscale auth key. See
 [Tailscale's Linux guide](https://tailscale.com/docs/install/linux).
+
+### Local Tailscale access
+
+Linux Tailscale supports [one non-root operator](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission).
+Setting `--operator` twice replaces the first username. On new installs the
+[machine module](../installer/machine.nix) reapplies the agent account at
+daemon startup. Check it with `tailscale get operator`. Run `tailscale`
+directly as `agent` and use password-protected `sudo tailscale` as the
+administrator. Neither account receives a tailnet administrator role.
+Avoid disconnecting the device while using your only remote access path.
+
+For an older installation such as Atlas, `sudo tailscale set --operator=agent`
+applies the choice now. To retain it on an older fleet record, add the
+following inside `hosts/atlas/default.nix` if `machine.nix` does not
+already set it. Replace any existing operator flag instead of adding two.
+
+```nix
+services.tailscale.extraSetFlags = [ "--operator=agent" ];
+```
+
+### First fleet setup
 
 T3 Code retries its first download once connectivity returns. It does not
 need a console login. The installer creates your account locally and records the
 same username in `hosts/<hostname>/default.nix` as `t3os.adminUser`. Your
 password stays on disk. The prebuilt OS uses partition labels until the first
-reviewed fleet generation boots with the machine's own UUIDs. Continue with
-[enrollment](fleet.md#enroll-a-machine) or open **Share** to set up
+reviewed fleet generation boots with the machine's own UUIDs. A new install
+with a repository can [self-enroll as agent](fleet.md#self-enrollment-as-agent).
+For customized systems, use [administrator enrollment](fleet.md#enroll-a-machine).
+Open **Share** to set up
 [Moonlight](streaming.md).

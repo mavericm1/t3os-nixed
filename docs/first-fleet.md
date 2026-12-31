@@ -101,6 +101,10 @@ before granting write access to agents.
 
 ## 3. Enroll this VM once
 
+If a fresh alpha.5 or newer install has the fleet URL and agent GitHub
+access, you can instead [let the agent submit its public record](fleet.md#self-enrollment-as-agent).
+After reviewing and merging the PR, resume with step 4 as administrator.
+
 If you added a local module or driver workaround since installation,
 [prepare the host for review](hardware.md#enroll-a-customized-machine)
 instead of using the automatic enrollment below. The helper deliberately
@@ -223,13 +227,14 @@ sudo nixos-rebuild switch --flake ".#$(hostname)" --no-update-lock-file
 ```
 
 Use `boot` for kernel or storage changes. Start with one VM and verify it
-before deploying the same reviewed commit to other hosts. There is no
-automatic rollout on merge.
+before deploying the same reviewed commit to other hosts. This walkthrough
+uses manual deployment. [Enable reviewed deployment](deployment.md) if
+individual hosts should follow approved merges.
 
 Agents try the command directly, then use `nix run`, `nix shell` or
 `nix develop` if needed. Only a requirement that needs a system change
 belongs in an [agent proposal](fleet.md#agent-workflow). An administrator
-reviews and deploys it.
+reviews the proposal. The operator or opted-in host handles deployment.
 
 To undo a temporary `test`, reboot into the previous boot default. After
 a persistent change, choose a known-good generation in systemd-boot or

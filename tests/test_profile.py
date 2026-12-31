@@ -302,6 +302,34 @@ class Profiles(unittest.TestCase):
             self.assertTrue(12 <= int(height) <= 22)
             self.assertLess(int(width), 80)
 
+    def test_rollout_check_needs_an_enabled_policy_and_confirmation(self):
+        ui = Mock()
+        ui.choose.return_value = "Check"
+        config = json.dumps(
+            {
+                "repository": "example/fleet",
+                "mode": "next-boot",
+                "baseBranch": "main",
+                "approvers": ["test-admin"],
+            }
+        )
+        with (
+            patch.object(manage, "setting", side_effect=["", config, config]),
+            patch.object(manage, "run") as run,
+            patch.object(manage, "review"),
+        ):
+            manage.deployments(ui)
+            ui.choose.assert_not_called()
+            ui.confirm.return_value = False
+            manage.deployments(ui)
+            run.assert_not_called()
+            ui.confirm.return_value = True
+            manage.deployments(ui)
+            self.assertEqual(
+                run.call_args_list[0].args,
+                ("sudo", "systemctl", "start", "t3os-deploy.service"),
+            )
+
     def test_long_review_and_clearable_presets(self):
         ui = UI("test", console=True)
         with patch("builtins.input", return_value="-"):

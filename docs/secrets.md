@@ -70,12 +70,13 @@ both roles. For the command line, use `sudo t3os-github configure`.
   Use LUKS2 to protect the disk containing both the identity and ciphertext.
 * At boot, `t3os-github.service` creates two mode `0400` files under
   `/run/t3os-github`. The administrator owns `enrollment`. The local
-  enrollment helper uses it for the fleet named in the installer. Remote
+  administrator enrollment helper uses it for the fleet named in the installer. Remote
   enrollment, administrator settings and update PRs use your normal
   GitHub CLI login. Choose **Host → GitHub → Login** if needed.
 * The agent owns `agent`. Its `gh` wrapper and HTTPS Git helper can use
   this token for repositories authorized by GitHub. The agent fleet tool
-  also uses it unless a dedicated proposal credential is configured below.
+  uses it for [self-enrollment](fleet.md#self-enrollment-as-agent) and
+  proposals unless a dedicated proposal credential is configured below.
   A shared token grants every agent process all the same GitHub permissions
   as the enrollment token. Use separate identities for enforceable roles.
 * Choose **Configure** to rotate both files or **Remove** to clear them
@@ -105,6 +106,14 @@ The helper supplies that credential to GitHub transport and the GitHub CLI
 only when needed. It never embeds the value in the repository URL or Nix
 configuration. This setting takes precedence over the local agent token
 for fleet proposals. It does not change the agent's general `gh` login.
+
+## Deployment reader
+
+[Reviewed deployment](deployment.md#one-time-setup-for-atlas) uses a
+separate `t3os-deploy` secret with read-only GitHub access. SOPS makes it
+available only to root at `/run/secrets/t3os-deploy`. Keep it separate
+from both of the installer's GitHub credentials. The agent and GitHub
+Actions never need this token.
 
 ## Rotation and recovery
 

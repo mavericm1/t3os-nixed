@@ -21,7 +21,8 @@ T3OS Nixed flake
 
 Machine ── public hardware and recipients ──> enrollment PR
 Agent ── restricted settings or input refresh ──> review PR
-Operator ── reviewed fleet commit ──> one NixOS generation per target
+GitHub ── evaluate, build affected hosts and show diffs ──> human review
+Approved merge ── administrator or opted-in host ──> checked generation
 ```
 
 * [The flake](../flake.nix) pins Nixpkgs 26.11 and sops-nix. Both use the
@@ -46,7 +47,7 @@ Operator ── reviewed fleet commit ──> one NixOS generation per target
 * [Hardware detection](hardware.md) keeps disk UUIDs in the NixOS-generated
   hardware module and a small set of CPU, GPU and virtualization facts in
   `facter.json`. Guest tools and graphics defaults live in the appliance.
-  Driver exceptions stay in reviewed host or role modules. The portable
+  Driver exceptions can use reviewed host data or role modules. The portable
   package and standalone agent module leave the host hardware alone.
 * The [fleet library](../nix/fleet.nix) is usable without the template.
   Pass modules in `common`, a hostname-to-module attribute set in `hosts`
@@ -54,6 +55,12 @@ Operator ── reviewed fleet commit ──> one NixOS generation per target
   adds directory discovery, administrator preferences and restricted JSON
   settings for agent proposals. The [menu](../installer/manage.py) calls the
   same installer media and fleet tools as the command line.
+* [Self-enrollment](fleet.md#self-enrollment-as-agent) sends a fixed public
+  record. The locked [host module](../nix/enrolled-host.nix) interprets it.
+  Only administrators can change the interpreter, review policy and scripts.
+* The [deployment service](deployment.md) gets its own read-only GitHub
+  identity and root-owned state. It verifies the approved tree, builds
+  locally and uses NixOS generations for trials, boot staging and recovery.
 
 ## What replaces Ubuntu
 
@@ -126,7 +133,7 @@ application ends sharing and removes the remote socket.
 | Need | Next design choice |
 | --- | --- |
 | Several machine types | Add small role modules for builders, GPU machines or laptops. Keep generated hardware and state versions host-specific. |
-| Larger rollouts | Use a trusted deployment controller with canary groups, explicit health checks and rollback. Prefer pull-based activation for machines behind NAT. |
+| Larger rollouts | Coordinate the existing per-machine deployment policies in waves with application-level health monitoring. |
 | Unattended encrypted reboots | Evaluate hardware-backed unlock, boot integrity and recovery on the target hardware. Current LUKS2 installs require console access. |
 | Higher availability on unreliable networks | Monitor network health first. Bound retries and test recovery per hardware model before enabling automatic resets. |
 | Several simultaneous desktops | Add separate systemd scopes and displays, memory limits and idle cleanup. The current Sunshine host has one shared agent display. |

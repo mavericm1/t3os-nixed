@@ -13,6 +13,8 @@ let
     "hardwareEncoding"
     "resolution"
     "interfaces"
+    "deployment"
+    "approvers"
   ];
 in
 {
@@ -24,6 +26,10 @@ in
   ];
   services.tailscale.enable = lib.mkIf (prefs ? tailscale) prefs.tailscale;
   t3os.server.enable = lib.mkIf (prefs ? t3Code) prefs.t3Code;
+  t3os.deployment = {
+    mode = lib.mkIf (prefs ? deployment) prefs.deployment;
+    approvers = lib.mkIf (prefs ? approvers) prefs.approvers;
+  };
   t3os.streaming = {
     enable = lib.mkIf (prefs ? streaming) prefs.streaming;
     autoStart = lib.mkIf (prefs ? autoStart) prefs.autoStart;

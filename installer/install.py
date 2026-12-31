@@ -301,6 +301,7 @@ def join_tailnet(name):
                     f"--socket={sock}",
                     "up",
                     f"--hostname={name}",
+                    "--operator=agent",
                     "--timeout=2m",
                     timeout=130,
                 )
@@ -314,7 +315,8 @@ def join_tailnet(name):
                     daemon.wait()
     except (ValueError, OSError, subprocess.SubprocessError, KeyboardInterrupt):
         print(
-            "Tailnet login pending. After boot, run 'sudo tailscale up' from your account."
+            "Tailnet login pending. After boot use Host → Tailscale in t3os-manage "
+            "or run 'sudo tailscale up --operator=agent' from your account."
         )
 
 
@@ -347,6 +349,40 @@ def create_admin(username, uid):
     ).returncode:
         if input("Password setup failed. Retry? [Y/n] ").lower() in ("n", "no"):
             raise ValueError(f"password for {username} has not been configured")
+
+
+def enrollment_record(host, username, tailscale, xe_ids, directory):
+    """Write only public data in a root-owned directory for local self-enrollment."""
+    hardware = json.loads(
+        output(
+            "nix",
+            "eval",
+            "--offline",
+            "--json",
+            "--file",
+            host / "hardware-configuration.nix",
+            "--apply",
+            (SOURCE / "installer/public-hardware.nix").read_text(),
+        )
+    )
+    data = {
+        "version": 1,
+        "host": host.name,
+        "adminUser": username,
+        "tailscale": tailscale,
+        "xeDeviceIds": xe_ids,
+        "hardware": hardware,
+    }
+    directory.mkdir()
+    for filename in ("admin.pub", "age.pub", "facter.json"):
+        shutil.copyfile(host / filename, directory / filename)
+    (directory / "enrollment.json").write_text(
+        json.dumps(data, sort_keys=True, indent=2) + "\n"
+    )
+    # The installer's umask must not hide the public record from the agent.
+    directory.chmod(0o755)
+    for path in directory.iterdir():
+        path.chmod(0o644)
 
 
 def personalize(name, username, key, repository, tailscale, tokens, report, xe_ids):
@@ -398,6 +434,8 @@ def personalize(name, username, key, repository, tailscale, tokens, report, xe_i
     secret.parent.mkdir(mode=0o700)
     run("age-keygen", "-o", secret, stderr=subprocess.PIPE)
     (host / "age.pub").write_text(output("age-keygen", "-y", secret) + "\n")
+    if repository:
+        enrollment_record(host, username, tailscale, xe_ids, etc / "t3os/enrollment")
     if tokens:
         github_access.seal(ROOT, tokens)
     run("nix", "flake", "lock", "--offline", str(config), "--quiet")
@@ -473,7 +511,9 @@ def fleet_settings(defaults):
                 tokens = None
     tailscale = ui.confirm(
         "Network access",
-        "Set up Tailscale and join your tailnet?",
+        "Set up Tailscale and join your tailnet?\n\n"
+        "The agent can manage this device's Tailscale connection, including "
+        "disconnecting it. Your administrator uses sudo with a password.",
         default=defaults.get("tailscale", False),
     )
     return repository, tokens, tailscale
@@ -515,7 +555,7 @@ def confirm_plan(
         if encrypted
         else "Disk encryption is OFF.",
         f"SSH as {username} (sudo with password) and agent.",
-        f"Fleet: {repository or 'unset'}  |  Tailscale: {'enabled' if tailscale else 'off'}",
+        f"Fleet: {repository or 'unset'}  |  Tailscale: {'agent operator' if tailscale else 'off'}",
         "GitHub access for enrollment and agents: " + ("yes" if tokens else "no"),
     ]
     if cards:
@@ -620,7 +660,7 @@ def install(manifest):
             join_tailnet(name)
     message = f"{fingerprints}\n\nInstalled {name}. Remove the USB and reboot.\nConnect with ssh {username}@{name}.local\nRun t3os-manage for host settings."
     if repository:
-        message += f"\nPreview enrollment in {repository} with t3os-fleet enroll.\nRun t3os-fleet enroll --publish to open a PR."
+        message += f"\nAs agent or {username}, preview enrollment in {repository} with t3os-fleet enroll.\nRun t3os-fleet enroll --publish to open a PR."
     ui.notice("Installation complete", message)
 
 

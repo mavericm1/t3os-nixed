@@ -46,6 +46,7 @@
     in
     {
       lib.mkFleet = import ./nix/fleet.nix { inherit nixpkgs sops-nix; };
+      lib.enrolledHost = import ./nix/enrolled-host.nix;
       nixosModules = {
         default = ./nix/modules/host.nix;
         appliance = ./nix/modules/appliance.nix;
@@ -83,6 +84,7 @@
         }
         // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
           iso = self.nixosConfigurations.live.config.system.build.isoImage;
+          test-deployment = import ./tests/deployment.nix { inherit pkgs; };
           test-iso = pkgs.writeShellApplication {
             name = "t3os-test-iso";
             runtimeInputs = [

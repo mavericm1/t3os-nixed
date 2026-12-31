@@ -252,7 +252,7 @@ def nix_profile(ids):
     if not all(ID.fullmatch(device) for device in ids):
         raise ValueError("Invalid Intel PCI device ID.")
     values = " ".join(json.dumps(device) for device in ids)
-    return f"t3os.graphics.xeDeviceIds = [ {values} ];"
+    return f"t3os.graphics.xeDeviceIds = lib.mkDefault [ {values} ];"
 
 
 def modprobe_options(ids):

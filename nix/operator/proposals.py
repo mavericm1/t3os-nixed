@@ -7,11 +7,15 @@ import pwd
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
-from facts import public_report
 from github_repo import REPO
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "templates/fleet/.github"))
+from agent_policy import HOST, PUBLIC_FILES, check_history, validate_public
+from facts import public_report
 
 RECORD_FILES = (
     "default.nix",
@@ -21,7 +25,8 @@ RECORD_FILES = (
     "age.pub",
 )
 HARDWARE_REPORT = "facter.json"
-HOST = re.compile(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
+ENROLLMENT = Path("/etc/t3os/enrollment")
+FLEET = Path("/etc/t3os/fleet.json")
 AGENT = Path("/etc/t3os/agent")
 INSTALL_REPO = Path("/etc/t3os/enroll-repository")
 GITHUB = Path("/run/t3os-github")
@@ -37,7 +42,7 @@ def is_agent():
 def require_operator():
     if is_agent():
         raise ValueError(
-            "Operator action. Agents may propose settings or refresh the configured flake lock."
+            "Operator action. Agents may enroll this host, propose settings or refresh the configured lock."
         )
 
 
@@ -59,7 +64,14 @@ def repository(name, base):
 
 
 def configured_repo():
-    path = Path("/etc/t3os/fleet.json")
+    path = FLEET
+    if not path.exists() and is_agent() and INSTALL_REPO.is_file():
+        token = GITHUB / "agent"
+        return (
+            INSTALL_REPO.read_text().strip(),
+            "main",
+            token if token.is_file() else None,
+        )
     if not path.exists():
         path = (
             Path(os.getenv("XDG_CONFIG_HOME", Path.home() / ".config"))
@@ -104,7 +116,7 @@ def transport(*args, token_file=None):
     )
 
 
-def checkout(repo, base, topic, token_file=None, *, agent=False):
+def checkout(repo, base, topic, token_file=None, *, scope=None):
     url = repository(repo, base)
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,74}", topic):
         raise ValueError(
@@ -112,7 +124,7 @@ def checkout(repo, base, topic, token_file=None, *, agent=False):
         )
     parent = Path.home() / "Code/fleet-changes"
     parent.mkdir(parents=True, exist_ok=True)
-    prefix = "agent-" if agent else ""
+    prefix = "agent-" if scope in ("settings", "enrollment") else ""
     dest = Path(tempfile.mkdtemp(prefix=f"{prefix}{topic}-", dir=parent))
     transport(
         "clone",
@@ -125,17 +137,20 @@ def checkout(repo, base, topic, token_file=None, *, agent=False):
     )
     os.chdir(dest)
     run("git", "switch", "-c", f"t3os/{dest.name}")
-    if agent:
+    if scope:
         # Make accidental edits fail in editors. The publish-time history check
         # and the fleet's GitHub rules are independent of local permissions.
         paths = run("git", "ls-files", "-z", stdout=subprocess.PIPE).stdout.split("\0")
         for path in filter(None, paths):
             file = Path(path)
-            if (
-                not path.startswith("settings/")
-                and not file.is_symlink()
-                and file.is_file()
-            ):
+            editable = (scope == "lock" and path == "flake.lock") or (
+                scope == "settings"
+                and (
+                    path == "settings/fleet.json"
+                    or re.fullmatch(r"settings/hosts/[a-z0-9-]+[.]json", path)
+                )
+            )
+            if not editable and not file.is_symlink() and file.is_file():
                 file.chmod(file.stat().st_mode & ~0o222)
     # Freshly provisioned users may have no Git identity. Configure only this checkout.
     if subprocess.run(
@@ -152,7 +167,7 @@ def checkout(repo, base, topic, token_file=None, *, agent=False):
             f"{account['id']}+{login}@users.noreply.github.com",
         )
     print(f"Isolated checkout: {dest}", flush=True)
-    if agent:
+    if scope == "settings":
         print("Only change settings/fleet.json or settings/hosts/<hostname>.json.")
 
 
@@ -190,9 +205,22 @@ def check(*, allow_empty=False):
     return hosts
 
 
-def validate_history(parent, head, *, required_host=None, update_paths=None):
-    """Check every commit that would travel, including changes later reverted."""
-    settings = set()
+def validate_history(
+    parent, head, *, required_host=None, update_paths=None, self_enrollment=False
+):
+    if self_enrollment:
+        return check_history(parent, head, enrollment=required_host)
+    if not required_host and update_paths is None:
+        return check_history(parent, head)
+    # The remaining paths are for the administrator's existing enrollment,
+    # preferences and distribution workflows.
+    allowed = (
+        update_paths
+        if not required_host
+        else {
+            f"hosts/{required_host}/{name}" for name in (*RECORD_FILES, HARDWARE_REPORT)
+        }
+    )
     for row in output(
         "git", "rev-list", "--reverse", "--parents", f"{parent}..{head}"
     ).splitlines():
@@ -210,45 +238,26 @@ def validate_history(parent, head, *, required_host=None, update_paths=None):
             stdout=subprocess.PIPE,
         ).stdout
         for path in filter(None, changed.split("\0")):
-            if required_host:
-                allowed = path in {
-                    f"hosts/{required_host}/{name}"
-                    for name in (*RECORD_FILES, HARDWARE_REPORT)
-                }
-            elif update_paths is not None:
-                allowed = path in update_paths or (
-                    "t3os-nixed/" in update_paths and path.startswith("t3os-nixed/")
-                )
-            else:
-                host = Path(path).stem
-                local = HOST.fullmatch(host) and path == f"settings/hosts/{host}.json"
-                allowed = path == "settings/fleet.json" or local
-                if local:
-                    settings.add(host)
-            if not allowed:
-                raise ValueError(
-                    f"Protected fleet file {path!r}. Only operators maintain instructions and scripts."
-                )
+            if path not in allowed and not (
+                "t3os-nixed/" in allowed and path.startswith("t3os-nixed/")
+            ):
+                raise ValueError(f"Protected fleet file {path!r}.")
             entry = output("git", "ls-tree", commit, "--", path)
             if entry and not entry.startswith("100644 blob "):
                 raise ValueError(f"Expected a regular non-executable file: {path!r}")
-            if entry and not required_host and update_paths is None:
-                data = json.loads(output("git", "show", f"{commit}:{path}"))
-                if not isinstance(data, dict) or set(data) - {
-                    "services",
-                    "sysctl",
-                    "tcpPorts",
-                    "udpPorts",
-                }:
-                    raise ValueError(
-                        f"Unsupported settings in {path}. See settings/hosts/README.md."
-                    )
         parent = commit
-    return settings
+    return set()
 
 
 def publish(
-    repo, base, title, body, token_file=None, required_host=None, update_paths=None
+    repo,
+    base,
+    title,
+    body,
+    token_file=None,
+    required_host=None,
+    update_paths=None,
+    self_enrollment=False,
 ):
     url = repository(repo, base)
     branch = output("git", "branch", "--show-current")
@@ -265,7 +274,11 @@ def publish(
     if not output("git", "diff", "--name-only", parent, head):
         raise ValueError("There are no changes to propose.")
     settings = validate_history(
-        parent, head, required_host=required_host, update_paths=update_paths
+        parent,
+        head,
+        required_host=required_host,
+        update_paths=update_paths,
+        self_enrollment=self_enrollment,
     )
     run("git", "--no-pager", "diff", "--check", parent, head)
     run("git", "--no-pager", "diff", "--stat", parent, head)
@@ -320,7 +333,73 @@ def submit(args):
     publish(repo, base, title, body, token_file)
 
 
+def self_enroll(args):
+    """Always use this machine's installed identity, repository and public record."""
+    if any((args.repo, args.host, args.address, args.user, args.base, args.prepare)):
+        raise ValueError(
+            "Use t3os-fleet enroll [--publish] without overrides to enroll this machine."
+        )
+    if not INSTALL_REPO.is_file() or not ENROLLMENT.is_dir():
+        raise ValueError(
+            "No public self-enrollment record. Ask the administrator to enroll this host."
+        )
+    repo, base, token = configured_repo()
+    if repo != INSTALL_REPO.read_text().strip():
+        raise ValueError(
+            "The configured fleet differs from the installation repository."
+        )
+    name = socket.gethostname()
+    files = {}
+    for filename in PUBLIC_FILES:
+        path = ENROLLMENT / filename
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Expected a regular installer record.")
+        files[filename] = path.read_text()
+    validate_public(name, files)
+    checkout(repo, base, "enroll-" + name, token_file=token, scope="enrollment")
+    destination = Path("hosts", name)
+    if (
+        not Path("hosts").is_dir()
+        or Path("hosts").is_symlink()
+        or destination.exists()
+        or destination.is_symlink()
+        or not Path("flake.nix").is_file()
+    ):
+        raise ValueError("Expected a fleet with no existing entry for this hostname.")
+    destination.mkdir()
+    for filename, data in files.items():
+        (destination / filename).write_text(data)
+    for key in files["admin.pub"].splitlines():
+        run("ssh-keygen", "-lf", "-", input=key + "\n")
+    run("age", "-r", files["age.pub"].strip(), input="", stdout=subprocess.DEVNULL)
+    fingerprint = hashlib.sha256(files["age.pub"].encode()).hexdigest()
+    print(f"Compare age.pub SHA-256 with the install console: {fingerprint}")
+    run("git", "add", "--", destination)
+    run("git", "--no-pager", "diff", "--cached", "--", destination)
+    if not args.publish:
+        if name not in check():
+            raise ValueError("Fleet did not recognize the installation record.")
+        print("Preview only. Run t3os-fleet enroll --publish to open the PR.")
+        return
+    title = f"Enroll {name} in the NixOS fleet"
+    run("git", "commit", "-m", title, "--", destination)
+    publish(
+        repo,
+        base,
+        title,
+        f"Add the public installer record for `{name}`.\n\n"
+        f"Compare the SSH key, disk UUIDs, administrator and hardware with this device. "
+        f"Verify age.pub SHA-256 independently at the console: {fingerprint}\n\n"
+        "No deployment or credentials are included.",
+        token_file=token,
+        required_host=name,
+        self_enrollment=True,
+    )
+
+
 def enroll(args):
+    if is_agent():
+        return self_enroll(args)
     if not args.repo:
         if not INSTALL_REPO.exists():
             raise ValueError(
@@ -351,6 +430,7 @@ def enroll(args):
         and (GITHUB / "enrollment").is_file()
     ):
         token = GITHUB / "enrollment"
+    args.base = args.base or "main"
     checkout(args.repo, args.base, "enroll-" + name, token_file=token)
     destination = Path("hosts", name)
     if (

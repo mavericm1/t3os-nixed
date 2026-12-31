@@ -95,7 +95,13 @@ def update(args):
         repo, base, token = configured_repo()
         if not managed:
             base, token = args.base or base, None
-    checkout(repo, base, "refresh-lock" if managed else "update-t3os", token)
+    checkout(
+        repo,
+        base,
+        "refresh-lock" if managed else "update-t3os",
+        token,
+        scope="lock" if managed else None,
+    )
     result = prepare(args.input, args.vendored, lock_only=managed)
     if result is None:
         print("T3OS Nixed is already current.")

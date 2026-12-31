@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "New version from main, e.g. v0.1.0-alpha.4"
+        description: "New version from main, e.g. v0.1.0-alpha.5"
         required: true
         type: string
 
@@ -69,11 +69,12 @@ jobs:
           nix build --no-update-lock-file .#iso --out-link result-iso
           test -s "result-iso/iso/$IMAGE"
           df -h /
-      - name: Exercise USB and personalized SCSI installations
+      - name: Exercise reviewed deployments, USB and personalized SCSI installations
         run: |
           if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            nix build --no-update-lock-file --no-link .#test-deployment
             nix run --no-update-lock-file .#test-iso -- --stream
-            nix run --no-update-lock-file .#test-iso -- --personalized --scsi
+            nix run --no-update-lock-file .#test-iso -- --personalized --scsi --tailscale
           else
             echo "::warning::The runner has no KVM. Run the USB acceptance tests locally."
           fi
@@ -130,7 +131,15 @@ jobs:
           including existing partitions.** LUKS2 is optional.
 
           New installs assign UID 1000 to your chosen administrator and UID 1001
-          to the unprivileged agent. Existing accounts are not renumbered.
+          to the agent. If you enable Tailscale, **agent** is the local operator.
+          Your administrator manages it with password-protected sudo.
+
+          With a configured fleet and GitHub access, **agent** can run
+          **t3os-fleet enroll** to preview its public record and
+          **t3os-fleet enroll --publish** to open an enrollment PR. The new
+          fleet template builds changed hosts and shows configuration diffs.
+          Deployment defaults to manual. [Set up reviewed deployments](https://github.com/$GH_REPO/blob/$VERSION/docs/deployment.md)
+          to opt into live trials or next-boot staging on selected hosts.
 
           The installer records secondary and headless GPUs, offers a per-device
           Intel Xe choice in VMs and includes Intel media drivers. Sunshine

@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "installer"))
 import install
+import manage
 
 
 def disk(**overrides):
@@ -212,7 +213,7 @@ class Installer(unittest.TestCase):
             patch.object(subprocess, "Popen") as spawn,
         ):
             install.join_tailnet("atlas")
-            self.assertIn("sudo tailscale up", log.getvalue())
+            self.assertIn("sudo tailscale up --operator=agent", log.getvalue())
             spawn.assert_not_called()
 
     def test_tailnet_login_uses_target_state_and_stops_private_daemon(self):
@@ -243,12 +244,37 @@ class Installer(unittest.TestCase):
                 )
                 self.assertIn("--tun=userspace-networking", args)
                 self.assertIn("--hostname=atlas", cli.call_args.args)
+                self.assertIn("--operator=agent", cli.call_args.args)
                 self.assertNotIn("auth-key", " ".join(cli.call_args.args))
                 daemon.terminate.assert_called_once()
                 daemon.wait.assert_called_once()
                 self.assertIn(
                     "login complete" if success else "login pending", log.getvalue()
                 )
+
+    def test_first_login_preserves_operator_and_pending_hostname(self):
+        for state, values, flags in (
+            ("NeedsLogin", ["agent", ""], ["--operator=agent"]),
+            (
+                "NeedsLogin",
+                ["worker", "atlas"],
+                ["--operator=worker", "--hostname=atlas"],
+            ),
+            ("NeedsLogin", ["", ""], []),
+            ("Running", [], []),
+            ("Stopped", [], []),
+        ):
+            with (
+                self.subTest(state=state, values=values),
+                patch.object(
+                    manage,
+                    "output",
+                    side_effect=['{"BackendState":"' + state + '"}', *values],
+                ),
+                patch.object(manage, "run") as run,
+            ):
+                manage.tailscale_up()
+                run.assert_called_once_with("sudo", "tailscale", "up", *flags)
 
     def test_reject_private_or_multiple_public_keys(self):
         for value in (

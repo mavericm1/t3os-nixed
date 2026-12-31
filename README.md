@@ -10,6 +10,13 @@ missing or the version is wrong, it can call Nixpkgs, open a temporary
 shell or use the project's dev shell. A system requirement can become a
 reviewed fleet PR. The agent account has no sudo access.
 
+With a fleet URL and GitHub access, `agent` can [propose its own
+enrollment](docs/fleet.md#self-enrollment-as-agent) using `t3os-fleet enroll`
+and `t3os-fleet enroll --publish`. GitHub builds changed hosts and shows
+configuration differences. Deployments start in manual mode. After one
+trusted setup, individual machines can [pull approved merges](docs/deployment.md)
+for a live trial or their next boot.
+
 ## Pick a starting point
 
 Open the terminal menu from a workstation with Nix. No checkout is required.
@@ -59,6 +66,7 @@ nix shell github:mavericm1/t3os-nixed#portable
 | Launch the Moonlight client | `nix run .#moonlight` |
 | List Linux display adapters and test VA-API encoding | `nix run .#hardware -- --check` |
 | Test an encrypted offline install in a disposable UEFI VM | `nix run .#test-iso -- --personalized --scsi --tailscale` |
+| Test activation, rollback and a real reboot | `nix build --no-link .#test-deployment` |
 
 Use a recent [Nix with flakes and nix-command enabled](https://nix.dev/manual/nix/stable/command-ref/new-cli/nix3-flake).
 The portable outputs target x86-64 and ARM64 Linux and Apple Silicon macOS.
@@ -183,6 +191,7 @@ and how to avoid interrupting sessions.
 2. [Create a fleet and enroll the host](docs/fleet.md) with a review PR.
 3. [Add secrets](docs/secrets.md) using per-machine age identities and SOPS.
 4. [Review and deploy](docs/fleet.md#deploy-one-reviewed-host) a single machine before rolling out further.
+5. Optionally [enable reviewed deployment](docs/deployment.md) on each machine that should follow approved merges.
 
 The [architecture and Ubuntu conversion map](docs/architecture.md) records
 the design choices, coverage and open work. See [verification](docs/verification.md)

@@ -19,6 +19,6 @@ writeShellApplication {
   ];
   text = ''
     export T3OS_DISTRIBUTION=${import ../source.nix lib}
-    exec ${python3}/bin/python3 -Es ${./.}/fleet.py "$@"
+    exec ${python3}/bin/python3 -Es "$T3OS_DISTRIBUTION/nix/operator/fleet.py" "$@"
   '';
 }

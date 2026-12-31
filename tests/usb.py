@@ -449,6 +449,12 @@ def verify(
             rm ~/.codex/local-state ~/Code/project.sh
             test ! -r /var/lib/sops-nix/key.txt
             if sudo -n true 2>/dev/null; then exit 1; fi
+            test ! -w /etc/t3os/enrollment
+            for f in admin.pub age.pub enrollment.json facter.json; do
+                test -r "/etc/t3os/enrollment/$f"
+                test ! -w "/etc/t3os/enrollment/$f"
+            done
+            if t3os-fleet enroll --prepare 2>/dev/null; then exit 1; fi
             t3os doctor >/dev/null
             rg --version | head -1
             nix run --offline nixpkgs#ripgrep -- --version >/dev/null
@@ -487,6 +493,33 @@ def verify(
         """,
             input=password + "\n",
         )
+        # Re-create the fleet that would result from the agent's four-file
+        # proposal. This exercises real generated UUIDs without contacting GitHub.
+        ssh(
+            "agent",
+            """
+            work=$(mktemp -d)
+            trap 'rm -rf -- "$work"' EXIT
+            cp -R /etc/nixos/. "$work/"
+            chmod -R u+w "$work"
+            mv "$work/hosts/atlas" "$work/operator-record"
+            cp -R /etc/t3os/enrollment "$work/hosts/atlas"
+            compare='c: {
+                inherit (c.t3os) adminUser;
+                inherit (c.t3os.graphics) xeDeviceIds;
+                inherit (c.services.tailscale) enable extraSetFlags;
+                mounts = builtins.mapAttrs (_: v: v.device) c.fileSystems;
+                luks = builtins.mapAttrs (_: v: v.device) c.boot.initrd.luks.devices;
+                kernel = c.boot.kernelModules;
+                initrd = c.boot.initrd.availableKernelModules;
+            }'
+            expected=$(nix eval --offline --json /etc/nixos#nixosConfigurations.atlas.config --apply "$compare")
+            actual=$(nix eval --offline --json "$work#nixosConfigurations.atlas.config" --apply "$compare")
+            test "$expected" = "$actual" || { echo "$expected"; echo "$actual"; exit 1; }
+            nix flake check --offline --no-build --no-update-lock-file "$work"
+            echo "Public agent record matches the installed hardware and accounts"
+        """,
+        )
         if scsi:
             ssh(
                 username,
@@ -507,7 +540,38 @@ def verify(
             )
             print("No guest agent running without the virtio port", flush=True)
         if tailscale:
-            ssh(username, "systemctl is-enabled tailscaled.service")
+            ssh(
+                "agent",
+                """
+                systemctl is-enabled tailscaled.service
+                test "$(tailscale get operator)" = agent
+                tailscale set --shields-up=true
+                test "$(tailscale get shields-up)" = true
+                test "$(nix eval --offline --json /etc/nixos#nixosConfigurations.atlas.config.services.tailscale.extraSetFlags)" = '["--operator=agent"]'
+            """,
+            )
+            ssh(
+                username,
+                """
+                if sudo -n -k tailscale set --shields-up=false 2>/dev/null; then exit 1; fi
+                sudo -S -k -p '' tailscale set --shields-up=false
+                test "$(tailscale get shields-up)" = false
+                sudo -S -k -p '' systemctl restart tailscaled.service
+            """,
+                input=(password + "\n") * 2,
+            )
+            ssh(
+                "agent",
+                """
+                for i in {1..20}; do
+                    if [ "$(tailscale get operator)" = agent ]; then break; fi
+                    sleep 1
+                done
+                test "$(tailscale get operator)" = agent
+                tailscale set --shields-up=true
+            """,
+            )
+            print("Tailscale operator and administrator access passed", flush=True)
         else:
             ssh(
                 username,

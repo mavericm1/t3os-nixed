@@ -107,6 +107,7 @@ def status(ui):
                 f"Administrator    {setting('admin-user')}",
                 f"Agent            {setting('agent')}",
                 f"Fleet            {repository() or 'Unassigned'}",
+                f"Deployment       {json.loads(setting('deployment.json') or '{}').get('mode', 'manual')}",
                 f"Root disk        {root}  {'(encrypted)' if encrypted else ''}",
                 f"SSH server       {'active' if active('sshd') else 'inactive'}",
                 f"GitHub tokens    {'loaded' if active('t3os-github') else 'inactive'}",
@@ -225,6 +226,61 @@ def streaming(ui):
     )
 
 
+def tailscale_up():
+    # A bare root 'up' on an unregistered node resets the non-root operator.
+    # A bare 'up' on an existing profile preserves its non-default options.
+    flags = []
+    state = json.loads(output("tailscale", "status", "--json"))["BackendState"]
+    if state in ("NeedsLogin", "NoState"):
+        for key in ("operator", "hostname"):
+            value = output("tailscale", "get", key)
+            if value:
+                flags.append(f"--{key}={value}")
+    run("sudo", "tailscale", "up", *flags)
+
+
+def deployments(ui):
+    config = json.loads(setting("deployment.json") or "{}")
+    mode = config.get("mode", "manual")
+    if mode == "manual":
+        ui.notice(
+            "Manual deployment",
+            "Use Fleet → Deploy to stage a reviewed checkout. Fleet → Configure "
+            "can propose automatic or next-boot deployment after you set up the "
+            "repository protections and a separate root-only reader credential.",
+        )
+        return
+    action = ui.choose(
+        "Reviewed deployments",
+        f"{config['repository']}  /  {config['baseBranch']}  /  {mode}\n"
+        f"Trusted reviewers: {', '.join(config['approvers'])}\n"
+        "A staged version waits for you to reboot.",
+        [
+            ("Status", "Read deployment and health check logs"),
+            ("Check", "Check for a reviewed merge now"),
+        ],
+    )
+    if action == "Check":
+        if not ui.confirm(
+            "Check for an update",
+            "Run the deployment service now? Automatic mode may switch the live system.",
+        ):
+            return
+        run("sudo", "systemctl", "start", "t3os-deploy.service")
+    run(
+        "sudo",
+        "journalctl",
+        "--no-pager",
+        "-n",
+        "30",
+        "-u",
+        "t3os-deploy.service",
+        "-u",
+        "t3os-deploy-verify.service",
+    )
+    review()
+
+
 def host(ui):
     action = ui.choose(
         "Host settings",
@@ -236,6 +292,7 @@ def host(ui):
             ("Tailscale", "Join or reauthenticate this device"),
             ("T3Code", "Update T3 Code and optionally restart"),
             ("Graphics", "Inspect GPUs and test VA-API hardware encoding"),
+            ("Deployments", "Review fleet rollout status or check now"),
         ],
     )
     if action == "Status":
@@ -251,11 +308,13 @@ def host(ui):
                 "Enable services.tailscale.enable in the fleet host configuration and deploy it before joining.",
             )
             return
-        run("sudo", "tailscale", "up")
+        tailscale_up()
         review()
     elif action == "Graphics":
         run("t3os-hardware", "--check")
         review()
+    elif action == "Deployments":
+        deployments(ui)
     else:
         update_t3(ui)
 

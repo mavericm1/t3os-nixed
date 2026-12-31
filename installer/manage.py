@@ -245,15 +245,20 @@ def deployments(ui):
     if mode == "manual":
         ui.notice(
             "Manual deployment",
-            "Use Fleet → Deploy to stage a reviewed checkout. Fleet → Configure "
-            "can propose automatic or next-boot deployment after you set up the "
-            "repository protections and a separate root-only reader credential.",
+            "Use Fleet → Deploy to stage a reviewed checkout. On your trusted "
+            "workstation, use Fleet → Signing to set up SSH-approved deployments "
+            "or Fleet → Configure for independent GitHub reviews.",
         )
         return
+    method = (
+        f"SSH approval · {len(config['signingKeys'])} trusted signing key(s)"
+        if config.get("approval") == "ssh"
+        else f"GitHub reviewers · {', '.join(config['approvers'])}"
+    )
     action = ui.choose(
         "Reviewed deployments",
         f"{config['repository']}  /  {config['baseBranch']}  /  {mode}\n"
-        f"Trusted reviewers: {', '.join(config['approvers'])}\n"
+        f"{method}\n"
         "A staged version waits for you to reboot.",
         [
             ("Status", "Read deployment and health check logs"),
@@ -319,6 +324,53 @@ def host(ui):
         update_t3(ui)
 
 
+def signing_menu(ui, checkout):
+    command = ui.choose(
+        "SSH deployment approvals",
+        "Use a trusted operator workstation. Only bootstrap contacts the host "
+        "to stage a system. A published approval can trigger a live update.",
+        [
+            ("setup-signing", "Create a signing key and encrypted reader PR"),
+            ("bootstrap", "Stage the merged setup PR over SSH once"),
+            ("canary", "Propose a test marker or remove it"),
+            ("approve", "Review and sign for one machine"),
+            ("all", "Review and sign for all enrolled machines"),
+            ("rotate-reader", "Replace a host's encrypted reader token"),
+        ],
+    )
+    if command == "all":
+        run(FLEET, "approve", "--all", cwd=checkout)
+        return
+    hosts = [
+        (d.name, "Enrolled host")
+        for d in sorted((checkout / "hosts").iterdir())
+        if d.is_dir() and not d.is_symlink() and profile.HOST.fullmatch(d.name)
+    ]
+    if not hosts:
+        raise ValueError("Enroll a machine and update your fleet checkout first.")
+    host = ui.choose("Select host", str(checkout), hosts)
+    args = []
+    if command == "setup-signing":
+        mode = ui.choose(
+            "Deployment mode",
+            "The system never reboots itself. An operator must approve every revision.",
+            [
+                ("automatic", "Try live changes and stage boot changes"),
+                ("next-boot", "Always wait for a planned reboot"),
+            ],
+        )
+        args = ["--mode", mode]
+    elif command == "canary":
+        operation = ui.choose(
+            "Test deployment",
+            "After review and merge, sign the change for this machine.",
+            [("add", "Add /etc/t3os/deployment-test"), ("remove", "Remove the marker")],
+        )
+        if operation == "remove":
+            args = ["--remove"]
+    run(FLEET, command, host, *args, cwd=checkout)
+
+
 def fleet(ui):
     action = ui.choose(
         "Fleet configuration",
@@ -330,6 +382,7 @@ def fleet(ui):
             ("Secrets", "Set up SOPS, edit or rekey a host"),
             ("Update", "Preview a distribution update and open a PR"),
             ("Deploy", "Stage a reviewed generation for this host"),
+            ("Signing", "Set up, test or authorize SSH deployments"),
         ],
     )
     if action == "Create":
@@ -361,6 +414,8 @@ def fleet(ui):
             )
         if action == "Check":
             run(FLEET, "check", cwd=checkout)
+        elif action == "Signing":
+            signing_menu(ui, checkout)
         elif action == "Secrets":
             command = ui.choose(
                 "SOPS",

@@ -1,5 +1,6 @@
 """Exercise real Git branches locally. Only the GitHub and SSH endpoints are simulated."""
 
+import hashlib
 import json
 import os
 import re
@@ -23,6 +24,8 @@ import fleet_review
 import install
 import proposals
 import secret_files
+import signing
+import signing_setup
 import updates
 
 REAL_NIX = os.getenv("T3OS_TEST_NIX") == "1"
@@ -672,6 +675,176 @@ class Fleet(unittest.TestCase):
         self.assertEqual(
             output("git", "--git-dir", self.remote, "rev-parse", "main"), self.base
         )
+
+    def test_guided_signing_setup_and_reader_rotation(self):
+        self.addCleanup(os.umask, os.umask(0o077))
+        directory = self.root / "hosts/atlas"
+        self.machine(directory)
+        (directory / "secrets.yaml").write_text("unrelated: unchanged\n")
+        if not REAL_NIX:
+            Path("flake.lock").write_text("{}\n")
+        self.base = commit("Enrolled machine")
+        self.accept_test_branch()
+        signer = signing.LocalSigner(REPO, "main")
+        signer.root.mkdir(parents=True, mode=0o700)
+        run("ssh-keygen", "-q", "-t", "ed25519", "-f", signer.key, "-N", "")
+        public = signer.public()
+        args = SimpleNamespace(
+            command="setup-signing",
+            repo=REPO,
+            base="main",
+            host="atlas",
+            target=None,
+            mode="automatic",
+            remove=False,
+        )
+        digest = hashlib.sha256((directory / "age.pub").read_bytes()).hexdigest()
+        original = (directory / "default.nix").read_text()
+        before = {
+            "repository": REPO,
+            "hostName": "atlas",
+            "baseBranch": "main",
+            "admin": "mira",
+            "method": "github",
+            "mode": "manual",
+            "secret": None,
+            "keys": [],
+        }
+        reader = "/run/secrets/t3os-deploy"
+        after = before | {
+            "method": "ssh",
+            "keys": [public],
+            "mode": "automatic",
+            "reader": reader,
+            "secret": {
+                "file": "/store/hosts/atlas/deployment.yaml",
+                "owner": "root",
+                "mode": "0400",
+                "path": reader,
+            },
+        }
+        if not REAL_NIX:
+            self.enterContext(
+                patch.object(
+                    signing_setup,
+                    "host_config",
+                    side_effect=lambda _: (
+                        after if Path("hosts/atlas/deployment.nix").exists() else before
+                    ),
+                )
+            )
+        tokens = ["github_pat_" + "disposable" + str(i) for i in range(2)]
+        prompts = self.enterContext(
+            patch.object(signing_setup.getpass, "getpass", side_effect=tokens)
+        )
+        probe = self.enterContext(patch.object(signing_setup, "probe_reader"))
+        with (
+            patch("builtins.input", return_value="incorrect"),
+            self.assertRaisesRegex(ValueError, "fingerprint"),
+        ):
+            signing_setup.setup(args)
+        prompts.assert_not_called()
+        self.assertFalse(self.prs)
+
+        def accept():
+            head = self.pushes[-1].split(":")[0]
+            run("git", "--git-dir", self.remote, "update-ref", "refs/heads/main", head)
+            run("git", "pull", "--ff-only", self.remote, "main")
+            return head
+
+        def check_ciphertext(token):
+            encrypted = directory / "deployment.yaml"
+            self.assertNotIn(token, encrypted.read_text())
+            self.assertEqual(
+                output(
+                    "sops",
+                    "decrypt",
+                    "--extract",
+                    '["t3os-deploy"]',
+                    encrypted,
+                    env=dict(
+                        os.environ,
+                        SOPS_AGE_KEY_FILE=str(self.record.parent / "atlas-machine"),
+                    ),
+                ),
+                token,
+            )
+            self.assertEqual(
+                (directory / "secrets.yaml").read_text(), "unrelated: unchanged\n"
+            )
+            self.assertNotIn(token, str(self.prs))
+            self.assertNotIn(token, str(signer.history()))
+            self.assertNotIn(token, output("git", "log", "-p", f"{self.base}..HEAD"))
+            self.assertFalse(output("git", "ls-files", "*id_ed25519*"))
+
+        with patch("builtins.input", side_effect=[digest, "yes"]):
+            signing_setup.setup(args)
+        self.assertEqual(len(self.prs), 1)
+        self.assertEqual(Path.cwd(), self.root)
+        self.assertEqual((directory / "default.nix").read_text(), original)
+        setup = accept()
+        self.assertEqual(signer.history()["atlas"]["setupHead"], setup)
+        self.assertEqual(
+            signer.history()["atlas"]["setupTree"],
+            output("git", "rev-parse", "HEAD^{tree}"),
+        )
+        self.assertEqual(
+            (directory / "default.nix").read_text().replace(" ./deployment.nix", ""),
+            original,
+        )
+        self.assertIn(public, (directory / "deployment.nix").read_text())
+        self.assertEqual(signer.history()["atlas"]["target"], "mira@atlas")
+        check_ciphertext(tokens[0])
+        args.command = "rotate-reader"
+        with patch("builtins.input", side_effect=[digest, "yes"]):
+            signing_setup.setup(args)
+        accept()
+        check_ciphertext(tokens[1])
+        self.assertEqual(probe.call_count, 2)
+        self.assertEqual(
+            output("git", "diff", "--name-only", setup, "HEAD"),
+            "hosts/atlas/deployment.yaml",
+        )
+        marker = directory / "deployment-test.txt"
+        for args.remove in [False, True]:
+            with patch("builtins.input", return_value="y"):
+                signing_setup.canary(args)
+            accept()
+            self.assertEqual(marker.exists(), not args.remove)
+            if REAL_NIX:
+                result = output(
+                    "nix",
+                    "eval",
+                    "--json",
+                    "--no-update-lock-file",
+                    ".#nixosConfigurations.atlas.config.environment.etc",
+                    "--apply",
+                    'files: files ? "t3os/deployment-test"',
+                )
+                self.assertEqual(json.loads(result), not args.remove)
+
+    def test_guided_setup_respects_custom_hosts_and_agent_boundaries(self):
+        directory = self.root / "hosts/atlas"
+        directory.mkdir()
+        (directory / "enrollment.json").write_text("{}")
+        self.assertIn("./deployment.nix", signing_setup.add_import(directory))
+        default = directory / "default.nix"
+        default.write_text("{...}: { imports = [ ./custom.nix ]; }")
+        with self.assertRaisesRegex(ValueError, "Customized"):
+            signing_setup.add_import(directory)
+        default.unlink()
+        default.symlink_to(self.root / "common.nix")
+        with self.assertRaisesRegex(ValueError, "regular"):
+            signing_setup.add_import(directory)
+        with patch.object(proposals, "is_agent", return_value=True):
+            for command in (
+                signing_setup.setup,
+                signing_setup.bootstrap,
+                signing_setup.canary,
+            ):
+                with self.assertRaisesRegex(ValueError, "Operator"):
+                    command(SimpleNamespace())
+        self.assertFalse(self.prs or self.pushes)
 
     def test_frozen_files_and_git_history(self):
         proposals.checkout(REPO, "main", "limits", scope="settings")

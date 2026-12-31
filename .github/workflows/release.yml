@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "New version from main, e.g. v0.1.0-alpha.5"
+        description: "New version from main, e.g. v0.1.0-alpha.6"
         required: true
         type: string
 
@@ -140,6 +140,13 @@ jobs:
           fleet template builds changed hosts and shows configuration diffs.
           Deployment defaults to manual. [Set up reviewed deployments](https://github.com/$GH_REPO/blob/$VERSION/docs/deployment.md)
           to opt into live trials or next-boot staging on selected hosts.
+
+          Personal fleets can use [SSH-signed approvals](https://github.com/$GH_REPO/blob/$VERSION/docs/signed-deployments.md)
+          with one GitHub account. On a trusted workstation, choose **Fleet → Signing**
+          to set up a host-only SOPS reader and public key in one PR. After the
+          one-time bootstrap, **t3os-fleet approve HOST** signs a checked merge
+          for one host. Use **--all** to sign for the current inventory. Existing
+          installations can adopt this through the fleet input without reinstalling.
 
           The installer records secondary and headless GPUs, offers a per-device
           Intel Xe choice in VMs and includes Intel media drivers. Sunshine

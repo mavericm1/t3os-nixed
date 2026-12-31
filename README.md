@@ -17,6 +17,13 @@ configuration differences. Deployments start in manual mode. After one
 trusted setup, individual machines can [pull approved merges](docs/deployment.md)
 for a live trial or their next boot.
 
+**Running a private fleet on one GitHub account?** Use
+[SSH-signed approvals](docs/signed-deployments.md). From a trusted workstation,
+choose **Fleet → Signing**. Setup prepares one PR with the public key and a
+SOPS-encrypted reader. After the first boot, `t3os-fleet approve atlas`
+authorizes a checked merge for just Atlas. Use `--all` to sign for the
+current inventory. Only the workstation needs the private signing key.
+
 ## Pick a starting point
 
 Open the terminal menu from a workstation with Nix. No checkout is required.
@@ -62,6 +69,7 @@ nix shell github:mavericm1/t3os-nixed#portable
 | Inspect the profile | `nix run .# -- doctor` and `nix run .# -- guide` |
 | Enter a dev shell | `nix develop` |
 | [Create a private fleet and understand the arguments](docs/fleet.md#what-the-initializer-arguments-mean) | `nix run .#init-fleet -- ../my-fleet https://github.com/example-org/my-fleet github:mavericm1/t3os-nixed` |
+| [Prepare signed deployments](docs/signed-deployments.md) | `nix run .#fleet -- setup-signing atlas --repo example-org/my-fleet` |
 | Build the live USB image | `nix build .#iso --out-link result-iso` |
 | Launch the Moonlight client | `nix run .#moonlight` |
 | List Linux display adapters and test VA-API encoding | `nix run .#hardware -- --check` |

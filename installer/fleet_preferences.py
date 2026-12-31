@@ -38,6 +38,7 @@ def current(host):
             inherit (c.t3os.streaming) autoStart resolution interfaces;
             hardwareEncoding = c.t3os.streaming.hardwareEncoding or null;
             deployment = c.t3os.deployment.mode or null;
+            approval = c.t3os.deployment.approval or "github";
             approvers = c.t3os.deployment.approvers or [];
             reader = c.t3os.deployment.tokenFile or null;
         }""",
@@ -105,9 +106,15 @@ def edit(ui, host, config, saved):
                 [(r, f"{r.replace('x', ' × ')} pixels") for r in RESOLUTIONS],
             )
         elif action == "deployment":
+            signed = values.get("approval") == "ssh"
+            approval = (
+                "the installed SSH signing key"
+                if signed
+                else "a protected branch and independent GitHub approval"
+            )
             mode = ui.choose(
                 "Reviewed deployment",
-                f"Automatic modes need a protected branch, independent PR approval, "
+                f"Automatic modes need {approval}, "
                 f"passing fleet checks and a root-only reader token at {values['reader']}.",
                 [
                     ("manual", "Administrator stages each deployment"),
@@ -115,7 +122,7 @@ def edit(ui, host, config, saved):
                     ("next-boot", "Stage only, never reboot automatically"),
                 ],
             )
-            if mode != "manual" and not values["approvers"]:
+            if mode != "manual" and not signed and not values["approvers"]:
                 logins = ui.ask(
                     "Trusted reviewers",
                     "GitHub usernames allowed to approve system changes. "

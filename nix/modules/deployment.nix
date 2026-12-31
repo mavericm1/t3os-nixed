@@ -18,7 +18,13 @@ let
     loader = config.boot.loader.systemd-boot.enable;
   };
   policy = {
-    inherit (cfg) mode approvers tokenFile;
+    inherit (cfg)
+      mode
+      approval
+      approvers
+      signingKeys
+      tokenFile
+      ;
     inherit (fleet) repository baseBranch;
     host = config.networking.hostName;
     healthUnits = lib.unique (
@@ -44,6 +50,7 @@ let
       config.nix.package.out
       config.systemd.package
       pkgs.gitMinimal
+      pkgs.openssh
       pkgs.gh
       pkgs.coreutils
       pkgs.gnugrep
@@ -69,6 +76,21 @@ in
       ];
       default = "manual";
       description = "Pull reviewed fleet merges. Automatic tests live when safe. Next-boot never switches live.";
+    };
+    approval = lib.mkOption {
+      type = lib.types.enum [
+        "github"
+        "ssh"
+      ];
+      default = "github";
+      description = "Require protected-branch review or an operator's SSH signature, in addition to a merged PR and successful fleet checks.";
+    };
+    signingKeys = lib.mkOption {
+      type = lib.types.listOf (
+        lib.types.strMatching "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}"
+      );
+      default = [ ];
+      description = "Dedicated Ed25519 deployment public keys, without comments, trusted by this installed generation.";
     };
     approvers = lib.mkOption {
       type = lib.types.listOf (lib.types.strMatching "[A-Za-z0-9][A-Za-z0-9-]{0,38}");
@@ -97,8 +119,16 @@ in
   config = lib.mkIf (config.t3os.adminUser != null) {
     assertions = [
       {
-        assertion = !enabled || (fleet.repository != null && cfg.approvers != [ ]);
-        message = "Unattended T3OS deployments require a fleet repository and trusted GitHub approvers.";
+        assertion = !enabled || fleet.repository != null;
+        message = "Unattended T3OS deployments require a fleet repository.";
+      }
+      {
+        assertion = !enabled || cfg.approval != "github" || cfg.approvers != [ ];
+        message = "GitHub deployment approval requires trusted GitHub approvers.";
+      }
+      {
+        assertion = !enabled || cfg.approval != "ssh" || cfg.signingKeys != [ ];
+        message = "SSH deployment approval requires a trusted public signing key.";
       }
       {
         assertion = !enabled || cfg.tokenFile != fleet.tokenFile;

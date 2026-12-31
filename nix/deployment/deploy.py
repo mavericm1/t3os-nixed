@@ -61,6 +61,12 @@ def pull():
             print(f"{commit} already processed ({status['result']}).")
             return
         approved = source.approved(commit)
+        if approved is None:
+            print(f"Waiting for an SSH approval of {commit} for {config['host']}.")
+            return
+        if config.get("approval") == "ssh":
+            require(approved.proof is not None, "Missing operator signature.")
+            activate.check_approval(commit, approved.proof)
         checkout = root / "fleet"
         source.checkout(approved, checkout)
         print(
@@ -68,10 +74,12 @@ def pull():
         )
         target = build(checkout, config["host"], root / "result")
         require(
-            source.tip() == commit and source.approved(commit) == approved,
+            source.tip() == commit
+            and source.approved(commit) == approved
+            and source.tip() == commit,
             "A new revision arrived or approval changed while building. Deferring activation.",
         )
-        activate.rollout(commit, current, target)
+        activate.rollout(commit, current, target, proof=approved.proof)
 
 
 def main(action):

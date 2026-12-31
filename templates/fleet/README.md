@@ -54,7 +54,11 @@ LUKS2 during installation, arrange console access to unlock each reboot.
 
 Deployment defaults to manual. To enable `next-boot` or `automatic` for
 an individual machine, follow the [reviewed deployment guide](https://github.com/mavericm1/t3os-nixed/blob/main/docs/deployment.md).
-Use a separate root-only reader and trusted human GitHub reviewers.
+Use a separate root-only reader and choose trusted GitHub reviewers or
+[SSH-signed approvals](https://github.com/mavericm1/t3os-nixed/blob/main/docs/signed-deployments.md).
+For a personal fleet, run `t3os-fleet setup-signing atlas` from a trusted
+workstation. After the one-time bootstrap, merge a reviewed PR and use
+`t3os-fleet approve atlas` to authorize that exact revision for Atlas.
 
 ## Self-enrollment
 

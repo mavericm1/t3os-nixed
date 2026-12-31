@@ -30,7 +30,8 @@ nix run .#test-iso -- --stream
   repositories, a real two-host Nix evaluation, SOPS and throwaway age
   recipients. They exercise the enrollment preview, proposal branches,
   data-only self-enrollment, administrator preferences, scoped network
-  settings, graphics, invalid changes, recipient rotation, snapshot updates, migration to a
+  settings, graphics, invalid changes, signed setup, encrypted reader rotation,
+  adding and removing the test marker, snapshot updates, migration to a
   Git input and a lockfile-only update. GitHub and remote record reads are
   simulated. No real pull request or login is needed. The optional
   `T3OS_TEST_BUILD=1` run executes the CI planner and builds and compares
@@ -39,9 +40,13 @@ nix run .#test-iso -- --stream
   rules with simulated API responses and fetch a real temporary Git tree.
   They exercise moved branches, withdrawn reviews, failed checks, token
   permissions, interrupted activation and a failed boot health check.
-  The [UEFI deployment VM](../tests/deployment.nix) uses prebuilt test
-  generations in place of the GitHub checkout and build. It exercises
-  real systemd activation, rolls back when a required unit is missing,
+  [Signing tests](../tests/test_signing.py) generate temporary Ed25519 keys,
+  sign real Git tags, verify single-host and fleet scopes, check the setup
+  receipt and reject wrong signers, changed history, expiry and replay.
+  The [UEFI deployment VM](../tests/deployment.nix) uses a local Git remote,
+  simulated GitHub metadata and prebuilt test generations. It waits for a
+  valid SSH signature, activates through the real systemd timer, rolls back
+  when a required unit is missing,
   checks that a failed commit stays blocked and reboots into a staged
   kernel argument change. It requires KVM on x86-64 Linux.
 * [USB acceptance tests](../tests/usb.py) require x86-64 Linux with access
@@ -91,7 +96,7 @@ nix run .#test-iso -- --stream
 ## Publish a generic ISO
 
 Run [Release live ISO](../.github/workflows/release.yml) from the Actions tab
-on `main` with an unused version such as `v0.1.0-alpha.5`. Alternatively,
+on `main` with an unused version such as `v0.1.0-alpha.6`. Alternatively,
 push a reviewed `vMAJOR.MINOR.PATCH` tag. A suffix such as `-rc.1` marks
 the release as a prerelease. The manual run creates the tag only at
 publication. A regular push to `main` leaves releases unchanged.

@@ -5,9 +5,11 @@ import os
 import re
 import stat
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import quote
+
+import signatures
 
 
 def require(condition, message):
@@ -43,6 +45,7 @@ class Revision:
     tree: str
     number: int
     head: str
+    proof: signatures.Proof | None = None
 
 
 def approved_review(pr, reviews, approvers):
@@ -67,10 +70,22 @@ def approved_review(pr, reviews, approvers):
 
 
 class GitHub:
-    def __init__(self, config, working):
+    def __init__(self, config, working, *, operator=False):
+        self.working = working
         self.repo = config["repository"]
         self.branch = config["baseBranch"]
-        self.approvers = config["approvers"]
+        self.approvers = config.get("approvers", [])
+        self.approval = config.get("approval", "github")
+        self.keys = config.get("signingKeys", [])
+        self.host = config.get("host")
+        require(
+            self.approval in ("github", "ssh"), "Unknown deployment approval method."
+        )
+        if self.approval == "ssh" and not operator:
+            require(
+                self.keys and signatures.HOST.fullmatch(self.host),
+                "Invalid SSH deployment policy.",
+            )
         require(
             re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", self.repo),
             "Invalid installed fleet repository.",
@@ -89,8 +104,28 @@ class GitHub:
             "GH_PROMPT_DISABLED": "1",
             "GH_HOST": "github.com",
             "GH_CONFIG_DIR": str(working / "gh"),
-            "GH_TOKEN": read_token(config["tokenFile"]),
         }
+        if operator:
+            # Only the workstation uses the operator's gh login. The systemd
+            # entry point always opens its own root-owned reader credential.
+            self.env["GH_CONFIG_DIR"] = os.environ.get(
+                "GH_CONFIG_DIR",
+                str(
+                    Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+                    / "gh"
+                ),
+            )
+            self.env["HOME"] = str(Path.home())
+            for var in (
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "DBUS_SESSION_BUS_ADDRESS",
+                "XDG_RUNTIME_DIR",
+            ):
+                if var in os.environ:
+                    self.env[var] = os.environ[var]
+        else:
+            self.env["GH_TOKEN"] = read_token(config["tokenFile"])
         if "SSL_CERT_FILE" in os.environ:
             self.env["SSL_CERT_FILE"] = os.environ["SSL_CERT_FILE"]
 
@@ -115,13 +150,25 @@ class GitHub:
 
     def tip(self):
         branch = self.api("branches/" + quote(self.branch, safe=""))
-        require(
-            branch["name"] == self.branch and branch["protected"] is True,
-            "Automatic deployment requires the configured protected branch.",
-        )
+        require(branch["name"] == self.branch, "Unexpected fleet branch.")
+        if self.approval == "github":
+            require(
+                branch["protected"] is True,
+                "GitHub review requires the configured protected branch.",
+            )
         return sha(branch["commit"]["sha"])
 
     def approved(self, commit):
+        if self.approval == "github":
+            return self.reviewed(commit)
+        selected = signatures.find(self, sha(commit), self.host)
+        if selected is None:
+            return None
+        revision = self.reviewed(commit)
+        return replace(revision, proof=signatures.read(self, revision, selected))
+
+    def reviewed(self, commit):
+        """Check the exact merged PR and CI, including before operator signing."""
         associated = self.api(f"commits/{sha(commit)}/pulls?per_page=100")
         numbers = [
             p["number"]
@@ -140,11 +187,12 @@ class GitHub:
             "Expected a merged pull request in this fleet.",
         )
         head = sha(pr["head"]["sha"])
-        reviews = self.api(f"pulls/{number}/reviews?per_page=100", pages=True)
-        require(
-            approved_review(pr, reviews, self.approvers),
-            "No current independent approval from a trusted reviewer for this exact head.",
-        )
+        if self.approval == "github":
+            reviews = self.api(f"pulls/{number}/reviews?per_page=100", pages=True)
+            require(
+                approved_review(pr, reviews, self.approvers),
+                "No current independent approval from a trusted reviewer for this exact head.",
+            )
         runs = self.api(
             f"actions/workflows/evaluate.yml/runs?event=pull_request&head_sha={head}&per_page=100"
         )
@@ -156,38 +204,58 @@ class GitHub:
             and run["display_title"] == f"Fleet PR {number} at {head}"
             and run["path"] == ".github/workflows/evaluate.yml"
         ]
+        latest = max(
+            matching,
+            key=lambda r: (r["run_number"], r.get("run_attempt", 1)),
+            default={},
+        )
         require(
-            matching
-            and max(matching, key=lambda r: r["run_number"])["conclusion"] == "success",
+            latest.get("status") == "completed"
+            and latest.get("conclusion") == "success",
             "The latest fleet checks for this PR revision did not succeed.",
         )
         tree = sha(self.api(f"git/commits/{head}")["tree"]["sha"])
         return Revision(commit, tree, number, head)
 
-    def checkout(self, revision, dest):
+    @property
+    def url(self):
+        return f"https://github.com/{self.repo}.git"
+
+    def remote(self, *args, cwd=None):
+        return subprocess.check_output(
+            [
+                "git",
+                "-c",
+                "http.followRedirects=false",
+                "-c",
+                "credential.helper=",
+                "-c",
+                "credential.helper=!gh auth git-credential",
+                *args,
+            ],
+            cwd=cwd or self.working,
+            env=self.env,
+            timeout=300,
+            text=True,
+        ).strip()
+
+    def checkout(self, revision, dest, *, history=False):
         # Use a fresh root-only clone. A moving branch, a manual merge edit or
         # a PR that was behind its base must not change the reviewed tree.
-        subprocess.run(["git", "init", "-q", dest], check=True, env=self.env)
+        signatures.local_git(self.working, "init", "-q", dest)
 
         def git(*args):
-            return subprocess.check_output(
-                ["git", *args], cwd=dest, env=self.env, timeout=300, text=True
-            ).strip()
+            return signatures.local_git(dest, *args, timeout=300, text=True).strip()
 
-        git(
-            "-c",
-            "http.followRedirects=false",
-            "-c",
-            "credential.helper=",
-            "-c",
-            "credential.helper=!gh auth git-credential",
+        self.remote(
             "fetch",
             "--quiet",
             "--no-tags",
             "--no-recurse-submodules",
-            "--depth=1",
-            f"https://github.com/{self.repo}.git",
+            *([] if history else ["--depth=1"]),
+            self.url,
             f"refs/heads/{self.branch}",
+            cwd=dest,
         )
         require(
             git("rev-parse", "FETCH_HEAD") == revision.commit,
@@ -197,6 +265,10 @@ class GitHub:
             git("rev-parse", "FETCH_HEAD^{tree}") == revision.tree,
             "The merged tree differs from the reviewed head. Update the PR branch before merging.",
         )
+        if history:
+            # The signing workstation only reads Git objects. It never
+            # executes the proposed flake or checks out remote files.
+            return
         git("checkout", "--quiet", "--detach", revision.commit)
         require(
             (dest / "flake.lock").is_file() and not (dest / "flake.lock").is_symlink(),

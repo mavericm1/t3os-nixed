@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "nix/deployment"))
 import activate
 import approved
 import deploy
+import signatures
 
 COMMIT = "a" * 40
 HEAD = "b" * 40
@@ -51,6 +53,7 @@ class Approval(unittest.TestCase):
         self.runs = [
             {
                 "run_number": 77,
+                "status": "completed",
                 "event": "pull_request",
                 "path": ".github/workflows/evaluate.yml",
                 "head_sha": HEAD,
@@ -105,6 +108,7 @@ class Approval(unittest.TestCase):
             (self.review, {"user": {"login": "Reviewer", "type": "Bot"}}),
             (self.review, {"state": "CHANGES_REQUESTED"}),
             (self.runs[0], {"conclusion": "failure"}),
+            (self.runs[0], {"status": "in_progress"}),
             (self.runs[0], {"display_title": f"Fleet PR 8 at {HEAD}"}),
             (self.runs[0], {"head_sha": COMMIT}),
             (self.runs[0], {"event": "push"}),
@@ -115,6 +119,9 @@ class Approval(unittest.TestCase):
                 self.assertRaises(ValueError),
             ):
                 self.read()
+        self.runs.append(self.runs[0] | {"run_attempt": 2, "conclusion": "failure"})
+        with self.assertRaisesRegex(ValueError, "checks"):
+            self.read()
         self.runs.append(self.runs[0] | {"run_number": 78, "conclusion": None})
         with self.assertRaisesRegex(ValueError, "checks"):
             self.read()
@@ -311,6 +318,43 @@ class Rollout(unittest.TestCase):
             deploy.pull()
             self.assertEqual(build.call_count, 1)
         self.assertFalse(self.actions)
+
+    def test_signed_trial_consumption_survives_rollback(self):
+        config = self.old / "etc/t3os/deployment.json"
+        config.write_text(json.dumps(activate.policy(self.old) | {"approval": "ssh"}))
+        proof = signatures.Proof("test", "d" * 40, int(time.time()))
+        with self.assertRaisesRegex(ValueError, "Missing operator"):
+            activate.rollout(COMMIT, self.old, self.new)
+        self.health.side_effect = [None, RuntimeError("unhealthy"), None]
+        with self.assertRaisesRegex(RuntimeError, "unhealthy"):
+            activate.rollout(COMMIT, self.old, self.new, proof=proof)
+        self.assertEqual(activate.read("last-signed.json")["oid"], proof.oid)
+        self.assertEqual(activate.read("status.json")["result"], "rolled-back")
+        with self.assertRaisesRegex(ValueError, "consumed"):
+            activate.check_approval(COMMIT, proof)
+
+    def test_missing_or_withdrawn_tag_never_activates(self):
+        config = self.old / "etc/t3os/deployment.json"
+        config.write_text(json.dumps(activate.policy(self.old) | {"approval": "ssh"}))
+        proof = signatures.Proof("test", "d" * 40, int(time.time()))
+        source = Mock()
+        source.tip.return_value = COMMIT
+        source.approved.side_effect = [
+            None,
+            approved.Revision(COMMIT, TREE, 7, HEAD, proof),
+            None,
+        ]
+        with (
+            patch.object(deploy, "GitHub", return_value=source),
+            patch.object(deploy, "build", return_value=self.new) as build,
+        ):
+            deploy.pull()
+            build.assert_not_called()
+            source.checkout.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "approval changed"):
+                deploy.pull()
+            build.assert_called_once()
+        self.assertFalse(self.actions or activate.read("last-signed.json"))
 
     def test_approval_revoked_during_build_prevents_switch(self):
         source = Mock()

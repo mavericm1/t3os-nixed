@@ -1,9 +1,13 @@
 # Deploying reviewed fleet changes
 
-On a fleet with automatic deployment enabled, a human can review and merge
-an agent's PR in GitHub without logging in to each machine. Every host
-pulls its own approved configuration. The agent has no sudo access and
-the GitHub runner has no deployment credential.
+Every opted-in host pulls its own approved configuration. The agent has
+no sudo access and the GitHub runner has no deployment credential.
+Choose the approval method separately from the activation mode.
+
+| Fleet | What authorizes a checked, merged PR |
+| --- | --- |
+| [SSH approvals](signed-deployments.md) | A trusted operator signs the exact merged tree for a host or the fleet from a separate workstation. Works with a single GitHub login and an unprotected private branch. |
+| [GitHub reviews](#one-time-setup-for-atlas) | A trusted GitHub reviewer other than the PR author approves the current PR head on a protected branch. This is the default approval method for existing configurations. |
 
 **Start with one test machine and keep a working console.** A NixOS
 configuration can run code as root. Review every changed file, including
@@ -21,6 +25,9 @@ polling GitHub.
 
 ## One-time setup for Atlas
 
+These steps configure **GitHub reviews**. For a personal fleet, use the
+[guided SSH setup](signed-deployments.md) instead.
+
 1. Create a [private fleet](fleet.md), protect the base branch and enroll
    Atlas. A new installation can [propose its own public record](fleet.md#self-enrollment-as-agent).
    Review the SSH keys, age fingerprint and hardware before merging.
@@ -30,7 +37,7 @@ polling GitHub.
    Actions. Block direct pushes, force pushes, deletions and agent bypass.
    Protect review policy, workflows, scripts, inventory and lockfile changes.
    Set `T3OS_AGENT_LOGINS` as described in the [fleet guide](fleet.md#protect-the-repository-before-granting-agent-access).
-   If your repository plan does not support these controls, stay in manual mode.
+   If these controls are unavailable, use SSH approvals or manual deployment.
 3. Give the agent a dedicated GitHub account for proposals. If the agent
    uses your personal token, PRs appear under your name. You cannot serve
    as the independent approver of those PRs. Keep all reviewer credentials
@@ -92,15 +99,16 @@ each changed host on an appropriate Linux runner. The Actions summaries
 show selected effective settings and package closure changes. Deleted
 hosts are reported and left running. Review the complete Git diff too.
 
-Use an up-to-date PR branch in the same repository. After its last
-change, have a named reviewer other than the PR author approve that
-exact head. Merge without adding edits. The [reader](../nix/deployment/approved.py)
-requires a protected branch tip, an associated merged PR, a current
-approval, a successful `evaluate.yml` run for that PR and head, and a Git
-tree identical to the approved head. A direct push, stale approval, changed
-merge tree or missing check stops deployment. Use a new reviewed PR to
-recover. The reader considers the latest tip, so it can skip intermediate
-merges while offline. Protect the whole branch history.
+Use an up-to-date PR branch in the same repository and merge without adding
+edits. Both methods require a merged PR for the current branch tip, a
+successful `evaluate.yml` run for that exact PR head and a Git tree identical
+to that head. The [reader](../nix/deployment/approved.py) also checks the
+installed approval method. GitHub mode requires branch protection and an
+independent review before merging. In SSH mode, run `t3os-fleet approve atlas`
+on the signing workstation **after** merging. A direct push, changed tree
+or missing check blocks deployment. Use a new reviewed PR to recover.
+The host checks the latest tip and may skip intermediate merges while offline.
+Review the entire change since your last authorization.
 
 The timer starts five minutes after boot and checks every 15 minutes by
 default, with up to two minutes of jitter. It builds this host from a

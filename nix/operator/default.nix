@@ -7,6 +7,7 @@
   openssh,
   git,
   gh,
+  nixos-rebuild,
 }:
 writeShellApplication {
   name = "t3os-fleet";
@@ -16,6 +17,7 @@ writeShellApplication {
     openssh
     git
     gh
+    nixos-rebuild
   ];
   text = ''
     export T3OS_DISTRIBUTION=${import ../source.nix lib}

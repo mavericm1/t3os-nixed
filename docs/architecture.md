@@ -59,7 +59,9 @@ Approved merge ── administrator or opted-in host ──> checked generation
   record. The locked [host module](../nix/enrolled-host.nix) interprets it.
   Only administrators can change the interpreter, review policy and scripts.
 * The [deployment service](deployment.md) gets its own read-only GitHub
-  identity and root-owned state. It verifies the approved tree, builds
+  identity and root-owned state. The installed configuration chooses between
+  an independent GitHub review and [SSH approval](signed-deployments.md)
+  of a merged PR with passing checks. It verifies the approved tree, builds
   locally and uses NixOS generations for trials, boot staging and recovery.
 
 ## What replaces Ubuntu

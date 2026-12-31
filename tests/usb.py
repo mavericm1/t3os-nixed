@@ -455,6 +455,11 @@ def verify(
                 test ! -w "/etc/t3os/enrollment/$f"
             done
             if t3os-fleet enroll --prepare 2>/dev/null; then exit 1; fi
+            for action in setup-signing bootstrap rotate-reader canary approve; do
+                if error=$(t3os-fleet "$action" atlas --repo example/fleet 2>&1); then exit 1; fi
+                echo "$error" | grep -q 'Operator action'
+            done
+            test ! -d ~/.config/t3os/signing
             t3os doctor >/dev/null
             rg --version | head -1
             nix run --offline nixpkgs#ripgrep -- --version >/dev/null

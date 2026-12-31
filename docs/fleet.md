@@ -5,6 +5,8 @@ The OS flake supplies modules and trusted tools. Your fleet pins a version
 and owns the inventory, roles, network policy, encrypted secrets and review
 rules. GitHub is the review point. Deployment is manual by default.
 Opted-in machines [pull approved merges](deployment.md) on their own schedule.
+For a private fleet with a single GitHub identity, start with
+[SSH-signed approvals](signed-deployments.md) from a trusted workstation.
 
 If you have a running VM and an empty repository, follow the
 [first fleet walkthrough](first-fleet.md) from that VM. It covers the
@@ -90,6 +92,8 @@ hosts/atlas/facter.json           filtered hardware data on newer installs
 hosts/atlas/machine.nix           boot and storage policy
 hosts/atlas/admin.pub             public SSH access
 hosts/atlas/age.pub               public host recipient
+hosts/atlas/deployment.nix        optional SSH approval and reader policy
+hosts/atlas/deployment.yaml       optional host-only encrypted reader
 hosts/atlas/secrets.yaml          optional SOPS ciphertext
 hosts/atlas/preferences.json      optional settings from the administrator
 operators.age                     optional public recovery recipients
@@ -153,7 +157,10 @@ The CLI makes frozen files read-only in agent checkouts and checks every
 commit being submitted. An account that owns a local clone can still use
 other Git commands. Server-side rules are required to constrain that
 account. If those controls are unavailable, keep repository write credentials
-with the operator and review changes locally.
+with the operator where possible and review changes locally.
+[SSH approvals](signed-deployments.md) let you control deployment independently
+of GitHub write access. They cannot prevent a writer from changing the
+repository or deleting a branch. Keep a trusted backup of your fleet.
 
 ## Enroll a machine
 

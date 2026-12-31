@@ -5,6 +5,7 @@
 }:
 let
   inherit (pkgs) lib;
+  testSigner = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + lib.concatStrings (lib.replicate 43 "A");
   existing =
     enable:
     (nixpkgs.lib.nixosSystem {
@@ -80,13 +81,15 @@ let
         t3os.adminUser = "dev-user";
         t3os.deployment = {
           mode = "next-boot";
-          approvers = [ "test-admin" ];
+          approval = "ssh";
+          signingKeys = [ testSigner ];
         };
         t3os.server.version = "0.1.18";
       };
     };
   };
   atlas = fleet.atlas.config;
+  signed = builtins.fromJSON fleet.nova.config.environment.etc."t3os/deployment.json".text;
   bare = fleet.bare.config;
   sunshine = machine.systemd.services.t3os-sunshine.serviceConfig;
 in
@@ -108,6 +111,8 @@ assert atlas.systemd.services.t3os-deploy.serviceConfig.User == "root";
 assert atlas.systemd.services.t3os-deploy.restartIfChanged == false;
 assert atlas.systemd.timers.t3os-deploy.timerConfig.OnUnitInactiveSec == "15min";
 assert fleet.nova.config.systemd.timers ? t3os-deploy;
+assert signed.approval == "ssh" && signed.signingKeys == [ testSigner ] && signed.approvers == [ ];
+assert atlas.t3os.deployment.approval == "github" && atlas.t3os.deployment.signingKeys == [ ];
 assert
   (builtins.fromJSON atlas.environment.etc."t3os/deployment.json".text).healthUnits == [
     "sshd.service"

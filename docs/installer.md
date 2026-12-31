@@ -30,11 +30,11 @@ Download**. Choose a tag from [Releases](https://github.com/mavericm1/t3os-nixed
 You can also use the following command in a new directory.
 
 ```sh
-nix run github:mavericm1/t3os-nixed/v0.1.0-alpha.5#download-iso -- v0.1.0-alpha.5
+nix run github:mavericm1/t3os-nixed/v0.1.0-alpha.6#download-iso -- v0.1.0-alpha.6
 ```
 
 Without Nix, download `download-iso.py` from the same release, inspect it
-and run `python3 download-iso.py v0.1.0-alpha.5` with Python 3.8 or newer.
+and run `python3 download-iso.py v0.1.0-alpha.6` with Python 3.8 or newer.
 On Windows use `py -3` in place of `python3`. Substitute the release tag
 you want. The helper streams the numbered parts into a single file and
 checks both the individual hashes and the complete ISO against `SHA256SUMS`.

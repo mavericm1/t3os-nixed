@@ -115,6 +115,14 @@ available only to root at `/run/secrets/t3os-deploy`. Keep it separate
 from both of the installer's GitHub credentials. The agent and GitHub
 Actions never need this token.
 
+The [SSH setup wizard](signed-deployments.md) handles the reader separately.
+It verifies the machine's public age recipient and puts only the encrypted
+reader in `hosts/<host>/deployment.yaml`. Only that machine can decrypt
+this file. `secrets edit` and `secrets rekey` manage `secrets.yaml` and
+leave the reader alone. Run `t3os-fleet rotate-reader atlas` to replace
+the reader before expiry, then review, merge and approve the PR while
+the previous token still works.
+
 ## Rotation and recovery
 
 * The installer creates `/var/lib/sops-nix/key.txt` locally under a root-only

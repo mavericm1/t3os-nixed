@@ -330,6 +330,56 @@ class Profiles(unittest.TestCase):
                 ("sudo", "systemctl", "start", "t3os-deploy.service"),
             )
 
+    def test_signing_menu_is_scoped_and_uses_the_fleet_checkout(self):
+        (self.root / "hosts/atlas").mkdir(parents=True)
+        for choices, flags in [
+            (
+                ["setup-signing", "atlas", "next-boot"],
+                ["setup-signing", "atlas", "--mode", "next-boot"],
+            ),
+            (["bootstrap", "atlas"], ["bootstrap", "atlas"]),
+            (["canary", "atlas", "remove"], ["canary", "atlas", "--remove"]),
+            (["approve", "atlas"], ["approve", "atlas"]),
+            (["all"], ["approve", "--all"]),
+            (["rotate-reader", "atlas"], ["rotate-reader", "atlas"]),
+        ]:
+            ui = Mock()
+            ui.choose.side_effect = choices
+            with patch.object(manage, "run") as run:
+                manage.signing_menu(ui, self.root)
+                run.assert_called_once_with("t3os-fleet", *flags, cwd=self.root)
+
+    def test_signed_preferences_keep_the_installed_signer(self):
+        ui = Mock()
+        ui.choose.side_effect = ["deployment", "next-boot", "Review"]
+        config = {
+            "resolution": "1920x1080",
+            "interfaces": [],
+            "deployment": "automatic",
+            "approval": "ssh",
+            "reader": "/run/secrets/t3os-deploy",
+            "approvers": [],
+        }
+        self.assertEqual(
+            fleet_preferences.edit(ui, "atlas", config, {}), {"deployment": "next-boot"}
+        )
+        ui.ask.assert_not_called()
+        ui.choose.side_effect = ["Status"]
+        config.update(
+            repository="test/fleet",
+            mode="automatic",
+            baseBranch="main",
+            signingKeys=["key"],
+        )
+        with (
+            patch.object(manage, "setting", return_value=json.dumps(config)),
+            patch.object(manage, "run") as run,
+            patch.object(manage, "review"),
+        ):
+            manage.deployments(ui)
+            self.assertIn("SSH approval", ui.choose.call_args.args[1])
+            self.assertEqual(run.call_args.args[:2], ("sudo", "journalctl"))
+
     def test_long_review_and_clearable_presets(self):
         ui = UI("test", console=True)
         with patch("builtins.input", return_value="-"):

@@ -165,7 +165,17 @@ def verify():
     finish(change, "verified")
 
 
-def rollout(commit, previous, target):
+def check_approval(commit, proof):
+    proof.fresh()
+    last = read("last-signed.json")
+    if last:
+        require(
+            last["commit"] != commit and proof.issued > last["issued"],
+            "This SSH approval has already been consumed or predates the last deployment.",
+        )
+
+
+def rollout(commit, previous, target, *, proof=None):
     require(
         generation(CURRENT) == generation(PROFILE) == previous,
         "A manual generation is running or already staged. Leaving it alone.",
@@ -178,8 +188,16 @@ def rollout(commit, previous, target):
         "Expected this machine's opted-in configuration.",
     )
     healthy(previous, timeout=0)
+    details = {"commit": commit, "target": str(target)}
+    if before.get("approval", "github") == "ssh":
+        require(proof is not None, "Missing operator signature.")
+        check_approval(commit, proof)
+        details.update(tag=proof.tag, oid=proof.oid, issued=proof.issued)
+        # Keep the watermark outside the Nix profile. A failed trial, an
+        # interrupted switch or a rollback must never make a signature reusable.
+        save("last-signed.json", details)
     if previous == target:
-        finish({"commit": commit, "target": str(target)}, "unchanged")
+        finish(details, "unchanged")
         return
     live = (
         before["mode"] == "automatic"
@@ -187,8 +205,7 @@ def rollout(commit, previous, target):
         and not requires_boot(generation(BOOTED), target)
     )
     change = {
-        "commit": commit,
-        "target": str(target),
+        **details,
         "previous": str(previous),
         "bootId": BOOT_ID.read_text().strip(),
         "phase": "applying",

@@ -6,6 +6,8 @@ import sys
 
 import proposals
 import secret_files
+import signing
+import signing_setup
 import updates
 from github_repo import parse_repository
 
@@ -94,6 +96,66 @@ def main():
     )
     sops.add_argument("action", choices=("init", "edit", "rekey"))
     sops.add_argument("host", nargs="?", help="required for edit and rekey")
+
+    def operator_command(name, help_text, action):
+        command = cmds.add_parser(name, help=help_text, description=help_text)
+        command.set_defaults(operator_action=action)
+        if name == "approve":
+            scope = command.add_mutually_exclusive_group(required=True)
+            scope.add_argument("host", nargs="?", help="one enrolled host")
+            scope.add_argument(
+                "--all", action="store_true", help="all enrolled hosts at this revision"
+            )
+        else:
+            command.add_argument("host", help="one enrolled host")
+        command.add_argument(
+            "--repo",
+            help="fleet URL or OWNER/REPO, inferred from checkout or saved setup",
+        )
+        command.add_argument("--base", help="fleet branch, default main")
+        if name in ("setup-signing", "bootstrap", "rotate-reader"):
+            command.add_argument(
+                "--target", help="SSH login or alias, default ADMIN@HOST"
+            )
+        return command
+
+    setup = operator_command(
+        "setup-signing",
+        "prepare a signing key, encrypt a host reader and propose setup in one PR",
+        signing_setup.setup,
+    )
+    setup.add_argument(
+        "--mode",
+        choices=["automatic", "next-boot"],
+        default="automatic",
+        help="automatic trials when safe (default) or stage only for the next boot",
+    )
+    operator_command(
+        "bootstrap",
+        "stage the exact merged setup PR over SSH without rebooting",
+        signing_setup.bootstrap,
+    )
+    operator_command(
+        "rotate-reader",
+        "propose a replacement host-only SOPS deployment reader",
+        signing_setup.setup,
+    )
+    canary = operator_command(
+        "canary",
+        "propose a harmless /etc/t3os/deployment-test marker",
+        signing_setup.canary,
+    )
+    canary.add_argument(
+        "--remove", action="store_true", help="propose removing the test marker"
+    )
+    approve = operator_command(
+        "approve",
+        "review and SSH-sign a merged revision from the trusted workstation",
+        signing.approve,
+    )
+    approve.add_argument(
+        "--preview", action="store_true", help="show changes without signing"
+    )
     args = parser.parse_args()
     if getattr(args, "repo", None) is not None:
         args.repo = parse_repository(args.repo)
@@ -112,10 +174,19 @@ def main():
         proposals.submit(args)
     elif args.command == "secrets":
         secret_files.manage(args)
+    elif hasattr(args, "operator_action"):
+        proposals.require_operator()
+        if not getattr(args, "preview", False) and not sys.stdin.isatty():
+            raise ValueError(
+                "Use an interactive terminal for deployment changes. Approval previews support --preview."
+            )
+        args.operator_action(args)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
+    except (EOFError, KeyboardInterrupt):
+        sys.exit("Cancelled.")
+    except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f"t3os-fleet: {error}")

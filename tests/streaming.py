@@ -1,4 +1,4 @@
-"""Moonlight integration inside the isolated, freshly installed USB test guest."""
+"""Real VNC and Moonlight clients inside the isolated USB guest."""
 
 import base64
 import cmath
@@ -6,9 +6,11 @@ import json
 import math
 import os
 import secrets
+import signal
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -16,7 +18,8 @@ from array import array
 from contextlib import contextmanager
 from pathlib import Path
 
-HOST = "127.0.0.1"
+HOST = "100.100.76.1"  # tests/stream-network.sh, inside the guest only
+STATE = Path("/var/lib/t3os-streaming")
 RATE = 48000
 FREQUENCY = 731
 
@@ -33,9 +36,9 @@ def run(*args, **kwargs):
 
 
 @contextmanager
-def running(*args, log=subprocess.DEVNULL):
+def running(*args, log=subprocess.DEVNULL, env=None):
     with subprocess.Popen(
-        args, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
+        args, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env
     ) as process:
         try:
             yield process
@@ -48,13 +51,67 @@ def running(*args, log=subprocess.DEVNULL):
                     process.kill()
 
 
-def wait_for(process, check, description):
-    deadline = time.monotonic() + 60
-    while time.monotonic() < deadline and process.poll() is None:
+def wait_for(process, check, description, timeout=60):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and (process is None or process.poll() is None):
         if check():
             return
         time.sleep(0.25)
     raise RuntimeError(f"Failed waiting for {description}")
+
+
+def test_links():
+    # The same virtual router has no route off the guest. Only tailscale0
+    # may admit remote clients, even for a source on a private LAN.
+    for port in (5900, 47984, 47989, 47990, 48010):
+        try:
+            with socket.create_connection(("192.168.231.1", port), timeout=0.6):
+                raise RuntimeError(f"Unexpected LAN access to TCP {port}")
+        except (TimeoutError, ConnectionError):
+            pass
+    with socket.create_connection((HOST, 5900), timeout=4) as client:
+        if not client.recv(12).startswith(b"RFB "):
+            raise RuntimeError("Missing TigerVNC banner")
+    print("Direct access on tailscale0 and closed LAN ports passed", flush=True)
+
+
+def desktop(*cmd):
+    return run("t3os", "desktop", *cmd).decode().strip()
+
+
+def recover_desktop():
+    def wm():
+        prop = desktop("xprop", "-root", "_NET_SUPPORTING_WM_CHECK").split()[-1]
+        if not prop.startswith("0x"):
+            return False
+        return '"Openbox"' in desktop("xprop", "-id", prop, "_NET_WM_NAME")
+
+    def pid(name):
+        for exe in Path("/proc").glob("[0-9]*/exe"):
+            try:
+                if exe.readlink().name in {name, f".{name}-wrapped"}:
+                    return int(exe.parent.name)
+            except OSError:
+                pass
+        return None
+
+    terminal = desktop("xdotool", "search", "--class", "^XTerm$")
+    if not wm():
+        raise RuntimeError("Openbox does not own the desktop")
+
+    def replace(name):
+        old = pid(name)
+        if old is None:
+            raise RuntimeError(f"Missing {name}")
+        os.kill(old, signal.SIGTERM)
+        wait_for(None, lambda: pid(name) not in (None, old) and wm(), name, 15)
+
+    replace("openbox")
+    replace("tint2")
+    desktop("xdotool", "search", "--sync", "--onlyvisible", "--class", "^tint2$")
+    if desktop("xdotool", "search", "--class", "^XTerm$") != terminal:
+        raise RuntimeError("Window manager restart lost the existing terminal")
+    print("Openbox and tint2 recovered on the existing display", flush=True)
 
 
 def pair():
@@ -62,14 +119,16 @@ def pair():
     cert = Path.home() / ".config/sunshine/credentials/cacert.pem"
     context = ssl.create_default_context(cafile=str(cert))
     context.check_hostname = False
-    user = "vm-owner"
-    password = secrets.token_hex(22)
+    user = "sunshine"
+    password = json.loads((STATE / "sunshine.json").read_text())["password"]
     auth = base64.b64encode(f"{user}:{password}".encode()).decode()
 
     def api(route, data=None):
-        headers = {"Content-Type": "application/json"}
-        if route != "password":
-            headers["Authorization"] = f"Basic {auth}"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Basic {auth}",
+            "Origin": f"https://{HOST}:47990",
+        }
         request = urllib.request.Request(
             f"https://{HOST}:47990/api/{route}",
             json.dumps(data).encode() if data else None,
@@ -77,12 +136,6 @@ def pair():
         )
         with urllib.request.urlopen(request, context=context, timeout=10) as response:
             return json.load(response)
-
-    if not api(
-        "password",
-        {"newUsername": user, "newPassword": password, "confirmNewPassword": password},
-    )["status"]:
-        raise RuntimeError("Could not initialize the disposable Sunshine account")
 
     pin = str(1000 + secrets.randbelow(9000))
     with running("moonlight", "pair", "--pin", pin, HOST) as client:
@@ -104,6 +157,21 @@ def pair():
     apps = set(run("moonlight", "list", HOST).decode().splitlines())
     if not {"Desktop", "Terminal", "Chromium", "T3 Code"}.issubset(apps):
         raise RuntimeError("Missing Moonlight app shortcuts")
+    # A later service restart must keep the operator-selected login.
+    replacement = secrets.token_urlsafe(24)
+    if not api(
+        "password",
+        {
+            "currentUsername": user,
+            "currentPassword": password,
+            "newUsername": "vm-owner",
+            "newPassword": replacement,
+            "confirmNewPassword": replacement,
+        },
+    )["status"]:
+        raise RuntimeError("Could not change the Sunshine web login")
+    if b"Sunshine password" in run("t3os-stream-access", "show"):
+        raise RuntimeError("Share still displays an obsolete Sunshine password")
     print("Moonlight paired and listed the four built-in apps", flush=True)
 
 
@@ -146,7 +214,8 @@ def test_signal(work):
     )
 
 
-def stream(work):
+@contextmanager
+def moonlight(work):
     with (
         (work / "client.log").open("w") as log,
         running(
@@ -155,6 +224,7 @@ def stream(work):
             HOST,
             "Desktop",
             "--720",
+            "--absolute-mouse",
             "--fps",
             "30",
             "--display-mode",
@@ -179,7 +249,171 @@ def stream(work):
             )
 
         wait_for(client, ready, "Moonlight video and audio")
-        test_signal(work)
+        yield client
+
+
+def client_display():
+    return os.environ | {
+        "DISPLAY": os.environ["VNC_DISPLAY"],
+        "XAUTHORITY": os.environ["VNC_AUTH"],
+    }
+
+
+@contextmanager
+def viewer():
+    with running(
+        "vncviewer",
+        "-Shared",
+        "-SecurityTypes",
+        "TLSVnc",
+        "-passwd",
+        STATE / "vnc.passwd",
+        "-RemoteResize=1",
+        "-geometry",
+        "820x520+0+0",
+        f"{HOST}::5900",
+        env=client_display(),
+    ) as client:
+        yield client
+
+
+def picture(client, rgb, vnc=False):
+    # Compare decoded pixels, not just successful packet negotiation.
+    def matches():
+        pixel = run(
+            "magick",
+            "import",
+            "-window",
+            "root",
+            "-crop",
+            "1x1+211+281",
+            "-depth",
+            "8",
+            "rgb:-",
+            env=client_display() if vnc else None,
+        )
+        return len(pixel) == 3 and all(abs(a - b) <= 20 for a, b in zip(pixel, rgb))
+
+    wait_for(client, matches, f"{'VNC' if vnc else 'Moonlight'} picture {rgb}", 18)
+
+
+def send(client, work, text, vnc=False):
+    before = desktop("xdotool", "getmouselocation", "--shell")
+    if vnc:
+        run(
+            "xdotool",
+            "search",
+            "--onlyvisible",
+            "--class",
+            "^Vncviewer$",
+            "windowfocus",
+            "%1",
+            "windowsize",
+            "%1",
+            "702",
+            "498",
+            "mousemove",
+            "--window",
+            "%1",
+            "124" if text == "vnc" else "239",
+            "174",
+            "click",
+            "1",
+            env=client_display(),
+        )
+    else:
+        run("xdotool", "mousemove", "431", "255", "click", "1")
+    wait_for(
+        client,
+        lambda: desktop("xdotool", "getmouselocation", "--shell") != before,
+        f"{text} pointer",
+        8,
+    )
+    run(
+        "xdotool",
+        "key",
+        "--delay",
+        "80",
+        *text,
+        "Return",
+        env=client_display() if vnc else None,
+    )
+    wait_for(
+        client,
+        lambda: text in (work / "input").read_text().splitlines(),
+        f"{text} keyboard",
+        8,
+    )
+    if desktop("xdotool", "getdisplaygeometry") != "1920 1080":
+        raise RuntimeError("A client resized the shared desktop")
+
+
+def shared_desktop(work):
+    # Each input changes the same xterm's background, which both receivers
+    # must actually display. Both the window and its input survive reconnects.
+    green, pink, blue = (32, 128, 80), (176, 65, 121), (49, 94, 202)
+    (work / "input").touch()
+    with running(
+        "t3os",
+        "desktop",
+        "xterm",
+        "-T",
+        "Shared-test",
+        "-fullscreen",
+        "-bg",
+        "#208050",
+        "-fa",
+        "DejaVu Sans Mono",
+        "-e",
+        "bash",
+        "-c",
+        r"""
+        while read -r line; do
+            echo "$line" >> "$1"
+            case "$line" in
+                vnc)  printf '\033]11;#b04179\007' ;;
+                moon) printf '\033]11;#208050\007' ;;
+                back) printf '\033]11;#315eca\007' ;;
+            esac
+        done
+        """,
+        "test",
+        work / "input",
+    ) as terminal:
+        wait_for(
+            terminal,
+            lambda: (
+                desktop("xdotool", "getactivewindow", "getwindowname") == "Shared-test"
+            ),
+            "the shared test window",
+            10,
+        )
+        with moonlight(work) as stream:
+            picture(stream, green)
+            with viewer() as vnc:
+                picture(vnc, green, vnc=True)
+                send(vnc, work, "vnc", vnc=True)
+                picture(stream, pink)
+                previous = (STATE / "vnc.passwd").read_bytes()
+                run("t3os-stream-access", "rotate")
+                if previous == (STATE / "vnc.passwd").read_bytes():
+                    raise RuntimeError("The VNC credential did not rotate")
+                send(stream, work, "moon")
+                picture(vnc, green, vnc=True)
+                picture(stream, green)
+            test_signal(work)
+        with viewer() as vnc:
+            picture(vnc, green, vnc=True)
+            send(vnc, work, "back", vnc=True)
+            with moonlight(work) as stream:
+                picture(stream, blue)
+                picture(vnc, blue, vnc=True)
+        if (work / "input").read_text().splitlines() != ["vnc", "moon", "back"]:
+            raise RuntimeError("Lost or duplicated input across reconnects")
+        print(
+            "Shared input, decoded video, fixed size and both reconnects passed",
+            flush=True,
+        )
 
 
 def main():
@@ -196,6 +430,25 @@ def main():
         SDL_AUDIO_DRIVER="pulseaudio",
         SDL_AUDIODRIVER="pulseaudio",
     )
+    # Each client gets an independent display, focus and input grab.
+    if "VNC_DISPLAY" not in os.environ:
+        os.environ.update(
+            VNC_DISPLAY=os.environ["DISPLAY"], VNC_AUTH=os.environ["XAUTHORITY"]
+        )
+        os.execvp(
+            "xvfb-run",
+            [
+                "xvfb-run",
+                "-a",
+                "-s",
+                "-screen 0 1440x900x24 -nolisten tcp",
+                sys.executable,
+                "-B",
+                __file__,
+            ],
+        )
+    test_links()
+    recover_desktop()
     pair()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -212,7 +465,7 @@ def main():
             os.environ["PULSE_SERVER"] = f"unix:{path}"
             wait_for(receiver, path.is_socket, "the isolated audio receiver")
             run("pactl", "set-default-sink", "receiver")
-            stream(work)
+            shared_desktop(work)
 
 
 if __name__ == "__main__":

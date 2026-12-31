@@ -62,8 +62,9 @@ nix run .#test-iso -- --stream
   match the fleet record and on-disk ownership, verifies sudo
   with the supplied password and checks agent isolation, frozen instructions,
   writable project state, direct and offline Nix commands, disk layout,
-  local flake evaluation, Tailscale selection, Sunshine startup and shutdown,
-  Moonlight availability and a separate temporary display over SSH.
+  local flake evaluation, Tailscale selection, automatic desktop startup,
+  credential permissions and persistence, shutdown, Moonlight availability
+  and a separate temporary display over SSH.
   It checks the reduced Facter record and software encoding fallback.
   The agent evaluates a temporary fleet with the four public enrollment
   files and compares it with the administrator's installed hardware record.
@@ -86,17 +87,22 @@ nix run .#test-iso -- --stream
   the next boot. It checks all three encrypted volumes, the generated LUKS
   UUIDs, role-specific credential files and a local `gh` invocation. No
   GitHub token or live tailnet is required.
-* `--stream` [pairs Moonlight with Sunshine](../tests/streaming.py) in the
-  disposable guest. It uses a second virtual display and a separate
-  PulseAudio receiver. It checks the launcher list, 720p video and a
-  731 Hz test signal recorded on the receiving side. This catches silent
-  audio even when packets are flowing. The test uses no physical display,
-  speakers, existing Sunshine account or network outside the VM.
+* `--stream` runs [TigerVNC Viewer and Moonlight](../tests/streaming.py)
+  on independent displays inside the guest. A [client network namespace](../tests/stream-network.sh)
+  simulates a late `tailscale0` join and an untrusted LAN. The clients
+  use the real desktop ports and the Sunshine web API with the browser
+  origin set to the simulated tailnet address. The test checks the LAN
+  firewall, app list, Openbox and tint2 recovery, password changes and
+  reconnects. It sends mouse and keyboard events through both clients,
+  checks decoded pixels from the same terminal and verifies that viewer
+  resizing and 720p streaming leave the 1920×1080 workspace intact.
+  A separate PulseAudio receiver checks a 731 Hz tone to catch silent
+  audio streams. No external tailnet, speakers or physical display are used.
 
 ## Publish a generic ISO
 
 Run [Release live ISO](../.github/workflows/release.yml) from the Actions tab
-on `main` with an unused version such as `v0.1.0-alpha.6`. Alternatively,
+on `main` with an unused version such as `v0.1.0-alpha.7`. Alternatively,
 push a reviewed `vMAJOR.MINOR.PATCH` tag. A suffix such as `-rc.1` marks
 the release as a prerelease. The manual run creates the tag only at
 publication. A regular push to `main` leaves releases unchanged.

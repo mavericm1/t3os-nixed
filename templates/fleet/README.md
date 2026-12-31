@@ -14,8 +14,9 @@ For the menu, run `t3os-manage` on the host as your administrator
 or `nix run github:mavericm1/t3os-nixed#manage` on a workstation.
 **Fleet → Configure** reads the selected host's effective settings and
 previews a PR for `hosts/<name>/preferences.json`. The changes can cover
-Tailscale, T3 Code, Sunshine, display size, automatic startup and trusted
-network interfaces. Use `lib.mkDefault` for shared values a host may
+Tailscale, T3 Code, the shared desktop, display size, automatic startup
+and trusted interfaces for VNC, Moonlight and the Sunshine web console.
+Use `lib.mkDefault` for shared values a host may
 override. **Reset** removes that host's preferences after review.
 
 ```sh

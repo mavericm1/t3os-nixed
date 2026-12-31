@@ -12,8 +12,8 @@ import proposals
 TOGGLES = {
     "tailscale": "Tailscale service",
     "t3Code": "T3 Code server",
-    "streaming": "Sunshine and Moonlight",
-    "autoStart": "Start Sunshine on boot",
+    "streaming": "Shared VNC and Moonlight desktop",
+    "autoStart": "Start the shared desktop on boot",
     "hardwareEncoding": "Prefer hardware video encoding",
 }
 RESOLUTIONS = ["1280x720", "1600x900", "1920x1080", "2560x1440"]
@@ -93,7 +93,7 @@ def edit(ui, host, config, saved):
             names = interfaces(
                 ui.ask(
                     "Trusted interfaces",
-                    "Space-separated device names, e.g. tailscale0 enp1s0.\nThis opens Moonlight ports on each listed network.",
+                    "Space-separated device names, e.g. tailscale0 enp1s0.\nEach network gets VNC, Moonlight and the Sunshine web console.",
                     " ".join(values[action]),
                     clearable=True,
                 )
@@ -102,7 +102,7 @@ def edit(ui, host, config, saved):
         elif action == "resolution":
             changes[action] = ui.choose(
                 "Desktop size",
-                "Sunshine virtual display",
+                "Fixed size for both VNC and Moonlight",
                 [(r, f"{r.replace('x', ' × ')} pixels") for r in RESOLUTIONS],
             )
         elif action == "deployment":

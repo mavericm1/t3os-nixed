@@ -248,7 +248,8 @@ offline recovery snapshot.
 Use **Fleet → Configure** with your administrator GitHub CLI login. Pick
 the machine in the trusted fleet. The menu reads the evaluated configuration
 and lets you change Tailscale, T3 Code, [streaming](streaming.md), startup,
-hardware encoding, display size, trusted Moonlight interfaces and
+hardware encoding, display size, trusted interfaces for VNC, Moonlight
+and the Sunshine web console, and
 [deployment mode](deployment.md). **Review** evaluates the
 fleet and shows the diff. Confirm separately to publish the PR.
 

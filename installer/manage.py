@@ -183,46 +183,96 @@ def streaming(ui):
         if nic["ifname"] in info["interfaces"]
         for addr in nic["addr_info"]
     ]
-    endpoint = ", ".join(addresses) or "No address on a trusted interface"
-    action = ui.choose(
-        "Sunshine and Moonlight",
-        f"{'Running' if active else 'Stopped'}  /  {info['resolution']}  /  {endpoint}\n"
-        + (
-            "Encoding: automatic VA-API or software\n"
-            if info.get("hardwareEncoding")
-            else "Encoding: software\n"
+    endpoint = ", ".join(addresses) or "No trusted IPv4 address"
+    if addresses:
+        instructions = (
+            f"TigerVNC Viewer  {addresses[0]}::5900  (TLSVnc)\n"
+            f"Sunshine  https://{addresses[0]}:47990\n"
+            f"Moonlight  Add {addresses[0]}, then approve its PIN in Sunshine.\n\n"
+            "Use Share → Access for the passwords and certificate fingerprint."
         )
-        + "Apps: "
-        + ", ".join(info["apps"]),
+    elif "tailscale0" in info["interfaces"]:
+        instructions = (
+            "Join both devices to the same tailnet. If Tailscale is disabled, "
+            "enable it in Fleet → Configure and deploy the change. Choose "
+            "Host → Tailscale to join, then reopen Share to find the address."
+        )
+    else:
+        instructions = (
+            "No trusted network has an IPv4 address. Check the configured "
+            "interfaces in Fleet → Configure. An empty list allows local access only."
+        )
+    items = (
         [
-            ("Stop", "End the desktop and its applications")
-            if active
-            else ("Start", "Start a private virtual agent desktop"),
-            ("Pair", "Show client setup and PIN instructions"),
-        ],
+            ("Connect", "VNC address and Moonlight pairing"),
+            ("Access", "Show desktop passwords and certificate fingerprint"),
+            ("Rotate", "Replace the VNC password"),
+            ("Stop", "End the desktop and its applications"),
+        ]
+        if active
+        else [("Start", "Start the shared agent desktop")]
+    )
+    action = ui.choose(
+        "VNC, Sunshine and Moonlight",
+        f"{'Running' if active else 'Stopped'}  /  {info['resolution']}  /  {endpoint}\n"
+        f"Start on boot  {'yes' if info.get('autoStart') else 'no'}\n"
+        f"Trusted interfaces  {', '.join(info['interfaces']) or 'local only'}\n"
+        + (
+            "VA-API or software\n"
+            if info.get("hardwareEncoding")
+            else "Software encoding\n"
+        )
+        + "Apps  "
+        + ", ".join(info["apps"]),
+        items,
     )
     if action == "Stop":
         if ui.confirm(
-            "Stop Sunshine",
-            "Close the streaming desktop and its apps? Save your work first.",
+            "Stop sharing",
+            "Close the shared desktop and all its apps? Save your work first.",
         ):
             run("sudo", "systemctl", "stop", unit)
         return
     if action == "Start":
         if not ui.confirm(
             "Share the agent desktop",
-            "A paired client can control the agent account, including its files and GitHub access. Start Sunshine for this boot?",
+            "Connected clients can control the agent account, including its files and GitHub access. Start the desktop now?",
         ):
             return
         run("sudo", "systemctl", "start", unit)
+    if action in ("Access", "Rotate"):
+        if action == "Rotate" and not ui.confirm(
+            "Replace the VNC password",
+            "Change the password for new VNC connections? Existing sessions stay connected. Stop the desktop to disconnect them.",
+        ):
+            return
+        # Keep credentials out of dialog's argument list and, on a full
+        # terminal, out of the normal scrollback after closing the screen.
+        alternate = ui.graphical and sys.stdout.isatty()
+        if alternate:
+            print("\033[?1049h\033[2J\033[H", end="", flush=True)
+        try:
+            print(
+                "Only share these credentials with people you trust with the agent account.",
+                flush=True,
+            )
+            run(
+                "sudo",
+                "-H",
+                "-u",
+                setting("agent"),
+                "/run/current-system/sw/bin/t3os-stream-access",
+                "rotate" if action == "Rotate" else "show",
+            )
+            review()
+        finally:
+            if alternate:
+                print("\033[?1049l", end="", flush=True)
+        return
     ui.notice(
         "Connect a trusted client",
-        "Start Sunshine, then keep this tunnel open on your workstation.\n"
-        f"ssh -N -L 47990:127.0.0.1:47990 {setting('admin-user')}@{HOST}.local\n\n"
-        "Open https://localhost:47990 and create your Sunshine login on first use.\n"
-        "Open Moonlight and add the host by IP. Approve its PIN in Sunshine.\n\n"
-        f"Host: {endpoint}\nAllowed interfaces: {', '.join(info['interfaces']) or 'local only'}\n"
-        "Use Tailscale or configure t3os.streaming.interfaces in the fleet.",
+        instructions
+        + "\n\nBoth clients share the agent's windows, files and GitHub access.",
     )
 
 
@@ -605,7 +655,7 @@ def main():
         actions = {
             "Host": ("Status, network, GitHub access, T3 Code and graphics", host),
             **(
-                {"Share": ("Sunshine desktop and Moonlight apps", streaming)}
+                {"Share": ("Shared VNC desktop and Moonlight apps", streaming)}
                 if setting("streaming.json")
                 else {}
             ),

@@ -79,7 +79,7 @@ Approved merge ── administrator or opted-in host ──> checked generation
 | Node managers, pnpm, Bun, Vite+, Python, pip, Go, Rust and build-essential | Node, pnpm, Python and uv in the portable set. Bun, Go, Rust, Cargo, GCC, Make and pkg-config on the appliance. Use a project flake or lockfile for alternate runtimes, Vite+, Pillow and other dependencies. |
 | Git, git-lfs, gh, fd-find, ripgrep, jq, tmux and developer utilities | Portable CLI tools plus appliance packages for profiling, media, DNS, Git inspection and usage reporting. See the actual [package lists](../nix/tools/default.nix). |
 | Chrome apt repo, Playwright library lists, fonts and Ubuntu sandbox exceptions | Nixpkgs Chromium and its dependency closure. Keep sandboxing on. Pin Playwright and compatible browser builds in the project dev shell. |
-| Per-agent desktops, screen sharing and GUI hooks | `t3os screen` creates a temporary Xvfb display. `--share` adds Openbox and TigerVNC through an account-private Unix socket. [Sunshine and Moonlight](streaming.md) provide an on-demand agent desktop, audio and app shortcuts. |
+| Per-agent desktops, screen sharing and GUI hooks | `t3os screen` creates a temporary Xvfb display. `--share` adds Openbox and TigerVNC through an account-private Unix socket. [The persistent desktop](streaming.md) runs Xvnc for VNC and shares it with Sunshine for Moonlight video, audio and app shortcuts. |
 | Netplan, networkd dispatcher, Avahi, chrony and Wi-Fi hooks | NetworkManager with Wi-Fi power saving disabled on the appliance, Avahi discovery and NixOS time synchronization. Hardware-specific Wi-Fi fixes stay local to each host. |
 | SSH drop-ins, nftables rules and Tailscale join scripts | Key-only SSH, NixOS firewall and optional target-specific Tailscale login. T3 binds loopback. LAN and tailnet clients use explicit forwarding or reviewed firewall rules. |
 | XFS workspace and separate T3 data, disk-backed temporary space | XFS home and T3 volumes, ext4 root, disk-backed `/tmp` and compressed zram swap. LUKS2 is optional for all three data volumes. |
@@ -92,10 +92,11 @@ media and installed operating system are built entirely from NixOS modules.
 
 ## Private and shared screens
 
-For an ongoing shared workspace, start [Sunshine](streaming.md) in
-`t3os-manage` and connect with Moonlight. `t3os desktop COMMAND` opens
-an app in that workspace. The service owns a dedicated display, runs as
-the agent and can be stopped independently of T3 Code.
+The [shared workspace](streaming.md) starts at boot. VNC and Moonlight
+control the same Xvnc display over Tailscale. `t3os desktop COMMAND` opens
+an app there. The service runs as the agent and can be stopped independently
+of T3 Code. It checks that Openbox owns the display, tint2 is visible and
+Sunshine requires authentication before reporting ready.
 
 On Linux, `t3os screen COMMAND` creates a private 1440×900 display for the
 lifetime of a command. There is no global `DISPLAY`. For several commands

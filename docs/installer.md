@@ -30,11 +30,11 @@ Download**. Choose a tag from [Releases](https://github.com/mavericm1/t3os-nixed
 You can also use the following command in a new directory.
 
 ```sh
-nix run github:mavericm1/t3os-nixed/v0.1.0-alpha.6#download-iso -- v0.1.0-alpha.6
+nix run github:mavericm1/t3os-nixed/v0.1.0-alpha.7#download-iso -- v0.1.0-alpha.7
 ```
 
 Without Nix, download `download-iso.py` from the same release, inspect it
-and run `python3 download-iso.py v0.1.0-alpha.6` with Python 3.8 or newer.
+and run `python3 download-iso.py v0.1.0-alpha.7` with Python 3.8 or newer.
 On Windows use `py -3` in place of `python3`. Substitute the release tag
 you want. The helper streams the numbered parts into a single file and
 checks both the individual hashes and the complete ISO against `SHA256SUMS`.
@@ -216,5 +216,6 @@ password stays on disk. The prebuilt OS uses partition labels until the first
 reviewed fleet generation boots with the machine's own UUIDs. A new install
 with a repository can [self-enroll as agent](fleet.md#self-enrollment-as-agent).
 For customized systems, use [administrator enrollment](fleet.md#enroll-a-machine).
-Open **Share** to set up
-[Moonlight](streaming.md).
+The [shared VNC and Moonlight desktop](streaming.md) starts automatically.
+On a joined machine, use **Share → Connect** and **Share → Access** for
+direct Tailscale addresses and login details.

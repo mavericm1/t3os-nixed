@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "New version from main, e.g. v0.1.0-alpha.6"
+        description: "New version from main, e.g. v0.1.0-alpha.7"
         required: true
         type: string
 
@@ -133,6 +133,14 @@ jobs:
           New installs assign UID 1000 to your chosen administrator and UID 1001
           to the agent. If you enable Tailscale, **agent** is the local operator.
           Your administrator manages it with password-protected sudo.
+
+          **VNC and Moonlight now share one persistent desktop.** It starts
+          automatically and accepts remote connections on Tailscale by default.
+          Use **t3os-manage → Share → Connect** for direct addresses and
+          **Share → Access** for passwords. No SSH tunnel is needed.
+          [Review desktop access](https://github.com/$GH_REPO/blob/$VERSION/docs/streaming.md)
+          before upgrading. Extra streaming interfaces also expose VNC and
+          the Sunshine web console. Save work before switching generations.
 
           With a configured fleet and GitHub access, **agent** can run
           **t3os-fleet enroll** to preview its public record and

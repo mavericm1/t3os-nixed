@@ -96,7 +96,7 @@ Set the local sudo password at the installed system's `passwd` prompt.
 ## What the token can do
 
 **Every process running as `agent` can use the agent token**, including
-apps started through Moonlight. Shared mode gives those processes the same
+apps controlled through VNC or Moonlight. Shared mode gives those processes the same
 GitHub permissions as the enrollment token. The repository check in the
 installer only controls when it provisions the credential. GitHub enforces
 the token's actual scope. A shared identity cannot distinguish an agent's

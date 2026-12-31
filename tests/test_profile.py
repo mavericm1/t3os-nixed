@@ -95,6 +95,67 @@ class Profiles(unittest.TestCase):
         self.assertEqual(ui.notice.call_count, 3)
         self.assertNotIn("PRIVATE KEY", str(ui.notice.call_args_list))
 
+    def share(self, action, *, active=True, interfaces=("tailscale0",), confirm=True):
+        settings = {
+            "agent": "worker",
+            "streaming.json": json.dumps(
+                {
+                    "interfaces": interfaces,
+                    "apps": ["Desktop", "Terminal"],
+                    "resolution": "1920x1080",
+                    "autoStart": True,
+                    "hardwareEncoding": True,
+                }
+            ),
+        }
+        links = [
+            {"ifname": iface, "addr_info": [{"local": addr}]}
+            for iface, addr in (("eth0", "192.168.1.8"), ("tailscale0", "100.77.8.1"))
+        ]
+        ui = Mock()
+        ui.choose.return_value = action
+        ui.confirm.return_value = confirm
+        with (
+            patch.object(manage, "setting", side_effect=settings.__getitem__),
+            patch.object(
+                manage,
+                "output",
+                side_effect=["active" if active else "inactive", json.dumps(links)],
+            ),
+            patch.object(manage, "run") as run,
+            patch.object(manage, "review"),
+        ):
+            manage.streaming(ui)
+        return ui, run
+
+    def test_share_lists_only_trusted_direct_endpoints(self):
+        ui, run = self.share("Connect")
+        run.assert_not_called()
+        message = ui.notice.call_args.args[1]
+        self.assertIn("100.77.8.1::5900", message)
+        self.assertIn("https://100.77.8.1:47990", message)
+        self.assertNotIn("192.168", str(ui.mock_calls))
+        self.assertNotIn("ssh", message)
+        ui, _ = self.share("Connect", interfaces=[])
+        self.assertIn("local access only", ui.notice.call_args.args[1])
+        self.assertNotIn("47990", str(ui.mock_calls))
+
+    def test_share_credentials_are_printed_as_the_agent_outside_dialog(self):
+        for action in ("Access", "Rotate"):
+            ui, run = self.share(action)
+            run.assert_called_once_with(
+                "sudo",
+                "-H",
+                "-u",
+                "worker",
+                "/run/current-system/sw/bin/t3os-stream-access",
+                "show" if action == "Access" else "rotate",
+            )
+            ui.notice.assert_not_called()
+        for action in ("Rotate", "Stop", "Start"):
+            _, run = self.share(action, active=action != "Start", confirm=False)
+            run.assert_not_called()
+
     def test_repository_inputs_only_allow_github_repository_roots(self):
         for text in (
             "Example/team.fleet",

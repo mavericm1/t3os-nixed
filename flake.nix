@@ -63,6 +63,7 @@
           default = tools.portable;
           inherit (tools) portable;
           moonlight = pkgs.moonlight-qt;
+          vncviewer = pkgs.tigervnc;
           inherit (import ./nix/management.nix { inherit pkgs; })
             manage
             fleet

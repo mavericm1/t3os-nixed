@@ -45,7 +45,7 @@ nix run github:mavericm1/t3os-nixed#manage
   [USB guide](docs/installer.md) before flashing.
 * On the installed machine, run `t3os-manage` as your chosen administrator.
   Use **Host** for network settings, GitHub access and T3 Code updates,
-  **Share** for [Sunshine and Moonlight](docs/streaming.md), and **Enroll**
+  **Share** for [VNC and Moonlight](docs/streaming.md), and **Enroll**
   or **Fleet** for [reviewed changes](docs/fleet.md). Add `--console` to
   either menu command for line-based prompts.
 
@@ -71,7 +71,7 @@ nix shell github:mavericm1/t3os-nixed#portable
 | [Create a private fleet and understand the arguments](docs/fleet.md#what-the-initializer-arguments-mean) | `nix run .#init-fleet -- ../my-fleet https://github.com/example-org/my-fleet github:mavericm1/t3os-nixed` |
 | [Prepare signed deployments](docs/signed-deployments.md) | `nix run .#fleet -- setup-signing atlas --repo example-org/my-fleet` |
 | Build the live USB image | `nix build .#iso --out-link result-iso` |
-| Launch the Moonlight client | `nix run .#moonlight` |
+| Launch TigerVNC Viewer or Moonlight | `nix run .#vncviewer` or `nix run .#moonlight` |
 | List Linux display adapters and test VA-API encoding | `nix run .#hardware -- --check` |
 | Test an encrypted offline install in a disposable UEFI VM | `nix run .#test-iso -- --personalized --scsi --tailscale` |
 | Test activation, rollback and a real reboot | `nix build --no-link .#test-deployment` |
@@ -89,23 +89,27 @@ configuration keeps these IDs on rebuilds.
 
 ## Share a desktop or app
 
-Choose **Share → Start** on the host and follow the **Pair** instructions.
-Sunshine starts a dedicated virtual desktop for `agent`. Moonlight offers
-Desktop, Terminal, Chromium and, when enabled, T3 Code. They share that
-session and the agent's privileges. Pair only trusted clients. Streaming
-starts on demand and the firewall allows it on `tailscale0` by default.
-Sunshine tries hardware H.264 encoding on available render devices,
-preferring Intel, then falls back to software. Use **Host → Graphics**
-to check the driver and encoder on this machine.
+The appliance starts a shared Openbox desktop at boot. **TigerVNC and
+Moonlight can view and control the same session at once.** Closing a
+viewer leaves your work open. As the administrator, run `t3os-manage`
+and choose **Share → Connect** for direct Tailscale addresses and
+**Share → Access** for credentials. No SSH forwarding is required.
 
-On the receiving computer, launch [Moonlight](https://moonlight-stream.org/)
-or use the flake.
+The default firewall allows remote desktop access only on `tailscale0`.
+Connect both devices to your tailnet. Replace the example IP below with
+the host's Tailscale IPv4 address. For Moonlight, open
+`https://100.101.102.103:47990` and approve the client's PIN in Sunshine.
 
 ```sh
+nix run github:mavericm1/t3os-nixed#vncviewer -- 100.101.102.103::5900
 nix run github:mavericm1/t3os-nixed#moonlight
 ```
 
-See [pairing, LAN access and custom apps](docs/streaming.md).
+Both clients have the agent's privileges. Moonlight offers Desktop,
+Terminal, Chromium and, when enabled, T3 Code. Sunshine tries hardware
+H.264 encoding on render devices, preferring Intel, then falls back to
+software. Use **Host → Graphics** to check the encoder. See
+[access, reconnects and custom apps](docs/streaming.md).
 
 ## Use this repository as a flake input
 
@@ -139,7 +143,7 @@ directories automatically.
 | `packages.<system>.portable` | Commands on PATH. `nix profile add .#portable` makes the profile persistent for the current user. |
 | `homeModules.default` | Import in Home Manager and enable `programs.t3os.enable` to add the tools and a guide in `$XDG_CONFIG_HOME/t3os`. |
 | `nixosModules.default` | Import into an existing Linux host and set `t3os.enable = true` to create a dedicated account, managed instructions and a loopback T3 Code service. |
-| `nixosModules.appliance` | Set `t3os.adminUser` to the human login. Adds that account, the agent module, SSH policy, network, firewall, workstation tools, management menu and on-demand streaming. |
+| `nixosModules.appliance` | Set `t3os.adminUser` to the human login. Adds that account, the agent module, SSH policy, network, firewall, workstation tools, management menu and the shared desktop. |
 | `lib.mkFleet` | Composes the appliance and sops-nix with the inventory and shared modules. |
 | `nixosModules.sops` | Exposes the same sops-nix module for an independently managed NixOS host. |
 

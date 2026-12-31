@@ -62,7 +62,12 @@ let
       };
       bare = {
         t3os.adminUser = "mira";
-        t3os.streaming.hardwareEncoding = false;
+        t3os.streaming = {
+          hardwareEncoding = false;
+          autoStart = false;
+          interfaces = [ ];
+          resolution = "1600x900";
+        };
         hardware.facter.report = {
           virtualisation = "none";
           hardware.cpu = [ { vendor_name = "GenuineIntel"; } ];
@@ -92,6 +97,22 @@ let
   signed = builtins.fromJSON fleet.nova.config.environment.etc."t3os/deployment.json".text;
   bare = fleet.bare.config;
   sunshine = machine.systemd.services.t3os-sunshine.serviceConfig;
+  desktop = builtins.fromJSON machine.environment.etc."t3os/streaming.json".text;
+  streamingTCP = [
+    5900
+    47984
+    47989
+    47990
+    48010
+  ];
+  streamingUDP = [
+    47998
+    47999
+    48000
+    48002
+    48010
+  ];
+  firewall = machine.networking.firewall;
 in
 assert !off.t3os.enable && !(off.users.users ? worker);
 assert !(off.environment.etc ? "t3os/AGENTS.md");
@@ -154,10 +175,38 @@ assert bare.systemd.services.t3os-sunshine.serviceConfig.BindPaths == [ ];
 assert machine.systemd.services.t3os-sunshine.serviceConfig.User == "agent";
 assert machine.systemd.services.t3os-sunshine.serviceConfig.PrivateDevices;
 assert machine.systemd.services.t3os-sunshine.serviceConfig.NoNewPrivileges;
-assert machine.systemd.services.t3os-sunshine.wantedBy == [ ];
-assert !(builtins.elem 47990 machine.networking.firewall.interfaces.tailscale0.allowedTCPPorts);
-assert !(builtins.elem 47989 machine.networking.firewall.allowedTCPPorts);
+assert sunshine.StateDirectoryMode == "0700" && sunshine.UMask == "0077";
+assert sunshine.Type == "notify" && sunshine.Restart == "on-failure";
+assert machine.systemd.services.t3os-sunshine.wantedBy == [ "multi-user.target" ];
+assert builtins.elem machine.environment.etc."t3os/streaming.json".source
+  machine.systemd.services.t3os-sunshine.restartTriggers;
+assert desktop.autoStart && desktop.interfaces == [ "tailscale0" ];
+assert desktop.resolution == "1920x1080";
+assert
+  desktop.apps == [
+    "Desktop"
+    "Terminal"
+    "Chromium"
+    "T3 Code"
+  ];
+assert firewall.enable;
+assert lib.all (
+  port: builtins.elem port firewall.interfaces.tailscale0.allowedTCPPorts
+) streamingTCP;
+assert lib.all (
+  port: builtins.elem port firewall.interfaces.tailscale0.allowedUDPPorts
+) streamingUDP;
+assert lib.intersectLists streamingTCP firewall.allowedTCPPorts == [ ];
+assert lib.intersectLists streamingUDP firewall.allowedUDPPorts == [ ];
+assert bare.systemd.services.t3os-sunshine.wantedBy == [ ];
+assert (builtins.fromJSON bare.environment.etc."t3os/streaming.json".text).resolution == "1600x900";
+assert lib.all (
+  rule:
+  lib.intersectLists streamingTCP rule.allowedTCPPorts == [ ]
+  && lib.intersectLists streamingUDP rule.allowedUDPPorts == [ ]
+) (builtins.attrValues bare.networking.firewall.interfaces);
 assert !(fleet.nova.config.systemd.services ? t3os-sunshine);
+assert !(fleet.nova.config.environment.etc ? "t3os/streaming.json");
 assert !machine.services.tailscale.enable;
 assert machine.services.tailscale.extraSetFlags == [ ];
 assert !(machine.systemd.services ? tailscaled-set);

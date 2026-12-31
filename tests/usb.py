@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -287,7 +288,7 @@ def install(iso, firmware, username, password, tailscale, unlock, passphrase, sc
 
 
 def verify_screen(options):
-    """Use SSH stream-local forwarding. Never open a VNC port."""
+    """The separate, temporary screen must still use SSH stream-local forwarding."""
     agent = "agent@127.0.0.1"
     with pexpect.spawn(
         "ssh",
@@ -623,21 +624,29 @@ def verify(
         ssh(
             username,
             """
-            if systemctl is-active --quiet t3os-sunshine; then exit 1; fi
             t3os-manage --help >/dev/null
             test "$(systemctl show -p User --value t3os-sunshine)" = agent
-            sudo -S -k -p '' systemctl start t3os-sunshine || {
-                journalctl -b -u t3os-sunshine --no-pager -n 30
-                exit 1
-            }
+            systemctl is-enabled --quiet t3os-sunshine
+            for _ in {1..90}; do
+                if systemctl is-active --quiet t3os-sunshine; then exit 0; fi
+                sleep 1
+            done
+            journalctl -b -u t3os-sunshine --no-pager -n 45
+            exit 1
         """,
-            input=password + "\n",
         )
         ssh(
             "agent",
             """
             systemctl is-active --quiet t3os-sunshine
+            test "$(systemctl show -p StatusText --value t3os-sunshine)" = "Shared desktop ready"
             test -S /run/t3os-sunshine/pulse/native
+            test "$(stat -c '%a:%U' /var/lib/t3os-streaming)" = 700:agent
+            for file in vnc vnc.passwd sunshine.json; do
+                test "$(stat -c '%a' /var/lib/t3os-streaming/$file)" = 600
+            done
+            test "$(t3os-stream-access show | wc -l)" = 4
+            t3os-stream-access show | sha256sum > "$HOME/.initial-access.sha256"
             root="/proc/$(systemctl show -p MainPID --value t3os-sunshine)/root"
             test ! -e "$root/dev/dri/card0"
             test ! -e "$root/dev/input"
@@ -645,8 +654,9 @@ def verify(
             if test -c /dev/dri/renderD128; then
                 test -c "$root/dev/dri/renderD128"
             fi
-            curl --insecure -sS --max-time 5 -o /dev/null https://127.0.0.1:47990
+            test "$(curl -ksS --max-time 5 -o /dev/null -w '%{http_code}' https://127.0.0.1:47990/api/clients/list)" = 401
             t3os desktop xdpyinfo | grep -F '1920x1080 pixels'
+            t3os desktop xdotool search --onlyvisible --class '^tint2$' >/dev/null
             QT_QPA_PLATFORM=offscreen moonlight --help | grep -q 'List the available apps'
         """,
         )
@@ -658,16 +668,38 @@ def verify(
         )
         ssh(
             "agent",
-            "test -S /run/t3os-sunshine/pulse/native && t3os desktop xdpyinfo >/dev/null",
+            """
+            test -S /run/t3os-sunshine/pulse/native
+            t3os desktop xdpyinfo >/dev/null
+            test "$(systemctl show -p StatusText --value t3os-sunshine)" = "Shared desktop ready"
+            t3os-stream-access show | sha256sum --check "$HOME/.initial-access.sha256"
+            """,
         )
         if stream:
-            # Run both ends in the disposable guest. No host screen, speakers,
-            # external network or existing Sunshine login is involved.
+            # Both clients and both networks live only inside this offline VM.
             ssh(
                 "agent",
-                "T3OS_USB_GUEST=1 nix shell --offline nixpkgs#pulseaudio --command "
-                "xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' python3 -",
+                "cat > streaming-test.py",
                 input=Path(__file__).with_name("streaming.py").read_text(),
+            )
+            network = Path(__file__).with_name("stream-network.sh").read_text()
+            ssh(
+                username,
+                "sudo -S -k -p '' env T3OS_USB_GUEST=1 bash -c " + shlex.quote(network),
+                input=password + "\n",
+            )
+            ssh(
+                username,
+                "sudo -S -k -p '' systemctl restart t3os-sunshine",
+                input=password + "\n",
+            )
+            ssh(
+                "agent",
+                """
+                test ! -e /var/lib/t3os-streaming/sunshine.json
+                jq -e '.username == "vm-owner"' ~/.config/sunshine/sunshine_state.json >/dev/null
+                t3os-stream-access show | grep -q 'existing Sunshine web login'
+                """,
             )
         ssh(
             username,
@@ -676,7 +708,7 @@ def verify(
         )
         ssh("agent", "test ! -e /run/t3os-sunshine/Xauthority")
         print(
-            "Sunshine desktop, separate temporary display, restart and clean stop passed",
+            "Automatic shared desktop, separate temporary display, restart and clean stop passed",
             flush=True,
         )
         print(
@@ -710,7 +742,7 @@ def main():
     parser.add_argument(
         "--stream",
         action="store_true",
-        help="pair Moonlight in the guest and verify video and an audible test signal",
+        help="exercise VNC and Moonlight together, including network scope, input, reconnects, video and audio",
     )
     args = parser.parse_args()
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):

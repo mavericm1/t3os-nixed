@@ -175,8 +175,11 @@ def install(iso, firmware, username, password, tailscale, unlock, passphrase, sc
         ]
         if scsi
         else [
+            # OVMF intermittently loses reads from QEMU's xHCI controller
+            # before it starts the EFI loader. Keep a real USB mass-storage
+            # boot and use the more reliable emulated EHCI controller.
             "-device",
-            "qemu-xhci",
+            "usb-ehci",
             "-drive",
             f"if=none,id=live,format=raw,readonly=on,file={iso}",
             "-device",
@@ -222,7 +225,12 @@ def install(iso, firmware, username, password, tailscale, unlock, passphrase, sc
             console.expect_exact(f"Type 'ERASE {target}' to proceed:")
             console.sendline("cancel" if cancel else f"ERASE {target}")
 
-        console.expect_exact("t3os-live login: nixos")
+        if console.expect_exact(
+            ["t3os-live login: nixos", "BdsDxe: No bootable option or device was found"]
+        ):
+            raise RuntimeError(
+                f"UEFI found no bootable installer media: {console.before[-800:]}"
+            )
         if scsi:
             prepare_used_disk(console)
             guest_agent_ping()

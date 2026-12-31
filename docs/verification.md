@@ -33,7 +33,8 @@ nix run .#test-iso -- --stream
 * [USB acceptance tests](../tests/usb.py) require x86-64 Linux with access
   to `/dev/kvm`. Allow 8 GiB guest RAM, about 15 GiB temporary space and
   space for Nix store paths. The test boots an OVMF guest with the read-only
-  ISO as USB, no network and a disposable sparse 64 GiB virtual disk. It
+  ISO as USB mass storage on an emulated EHCI controller, no network
+  and a disposable sparse 64 GiB virtual disk. It
   refuses the live media, checks that cancellation leaves the disk unchanged,
   confirms the install and verifies that the used disk appears for reinstall.
   The second boot omits live media and restricts networking

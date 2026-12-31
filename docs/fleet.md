@@ -5,6 +5,10 @@ The OS flake supplies modules and trusted tools. Your fleet pins a version
 and owns the inventory, roles, network policy, encrypted secrets and review
 rules. GitHub is the review point. A merge does not contact any machine.
 
+If you have a running VM and an empty repository, follow the
+[first fleet walkthrough](first-fleet.md) from that VM. It covers the
+initial push, enrollment, first reboot and a reversible example change.
+
 ## Use the management menu
 
 Run `nix run github:mavericm1/t3os-nixed#manage` on your workstation or
@@ -262,22 +266,35 @@ local `origin/main` reference or the configured base branch. It leaves
 the running generation active. Reboot when ready, with console access
 for any LUKS2 unlock.
 
+From the private checkout on the target, run `git switch main`, then
+`git pull --ff-only` and `t3os-manage`. Choose **Fleet → Deploy** and
+accept the current directory. The [first fleet walkthrough](first-fleet.md#4-deploy-on-the-vm)
+shows the exact local rebuild command and how to verify the result.
+
+### Deploy from a workstation
+
 Use a clean, trusted checkout of the merged fleet on an operator workstation.
-Check the target's SSH fingerprint. Verify the desired hostname and generation
-before continuing. These commands use recent `nixos-rebuild` with the NixOS
-machine as both builder and target, so the operator does not need to be a
-trusted Nix user.
+This keeps the private Git checkout and your GitHub login on the workstation.
+The target builds its system and asks for its administrator's sudo password.
+Check its SSH fingerprint and replace `atlas` and `atlas.local` with the
+inventory name and reachable address. Run the following in the private
+fleet checkout with a recent `nixos-rebuild`.
 
 ```sh
 git switch main
 git pull --ff-only
+git status -sb
+git log -1 --oneline
 nix run .#fleet -- check
 admin=$(nix eval --raw .#nixosConfigurations.atlas.config.t3os.adminUser)
-nixos-rebuild boot --flake .#atlas \
+nixos-rebuild boot --flake .#atlas --no-update-lock-file \
   --build-host "$admin@atlas.local" --target-host "$admin@atlas.local" \
   --sudo --ask-sudo-password
-ssh -t "$admin@atlas.local" sudo systemctl reboot
 ```
+
+After the build succeeds, reboot when ready with
+`ssh -t "$admin@atlas.local" sudo systemctl reboot`. Use the same reviewed
+commit for subsequent hosts and select each by its own flake name.
 
 Use `boot` for first adoption. The bootstrap uses GPT partition labels.
 The reviewed hardware configuration uses UUIDs. Switching live between

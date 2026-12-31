@@ -35,6 +35,9 @@ nix run github:mavericm1/t3os-nixed#manage
   or **Fleet** for [reviewed changes](docs/fleet.md). Add `--console` to
   either menu command for line-based prompts.
 
+Already booted your first VM? [Create a fleet, enroll the VM and deploy
+your first update](docs/first-fleet.md). Leave `/etc/nixos` owned by root.
+
 For just the portable tools, run either of these commands.
 
 ```sh

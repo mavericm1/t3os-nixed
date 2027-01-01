@@ -69,14 +69,15 @@ jobs:
           nix build --no-update-lock-file .#iso --out-link result-iso
           test -s "result-iso/iso/$IMAGE"
           df -h /
-      - name: Exercise reviewed deployments, USB and personalized SCSI installations
+      - name: Exercise reviewed deployments, agent spaces, USB and personalized SCSI installations
         run: |
           if [[ -r /dev/kvm && -w /dev/kvm ]]; then
             nix build --no-update-lock-file --no-link .#test-deployment
+            nix build --no-update-lock-file --no-link .#test-spaces
             nix run --no-update-lock-file .#test-iso -- --stream
             nix run --no-update-lock-file .#test-iso -- --personalized --scsi --tailscale
           else
-            echo "::warning::The runner has no KVM. Run the USB acceptance tests locally."
+            echo "::warning::The runner has no KVM. Run the deployment, agent spaces and USB acceptance tests locally."
           fi
       - name: Prepare verified release assets
         run: bash .github/package-iso.sh "result-iso/iso/$IMAGE" dist

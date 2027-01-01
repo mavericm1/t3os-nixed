@@ -25,6 +25,23 @@ let
     }).config;
   off = existing false;
   on = existing true;
+  customSpaces =
+    (nixpkgs.lib.nixosSystem {
+      modules = [
+        self.nixosModules.appliance
+        {
+          nixpkgs.hostPlatform = "x86_64-linux";
+          networking.hostName = "spaces-only";
+          system.stateVersion = "26.11";
+          t3os = {
+            adminUser = "mira";
+            user = "worker";
+            streaming.enable = false;
+            spaces.enable = true;
+          };
+        }
+      ];
+    }).config;
   machine = self.nixosConfigurations.bootstrap.config;
   live = self.nixosConfigurations.live.config;
   targets = self.nixosConfigurations.live._module.specialArgs.targets;
@@ -69,6 +86,13 @@ let
           interfaces = [ ];
           resolution = "1600x900";
         };
+        t3os.spaces = {
+          graceMinutes = 15;
+          maxWaiting = 2;
+          memoryMax = "4G";
+          memorySwapMax = "512M";
+          aggregateMemoryMax = "8G";
+        };
         hardware.facter.report = {
           virtualisation = "none";
           hardware.cpu = [ { vendor_name = "GenuineIntel"; } ];
@@ -94,6 +118,7 @@ let
           keepGenerations = 4;
         };
         t3os.streaming.enable = false;
+        t3os.spaces.enable = false;
         t3os.adminUser = "dev-user";
         t3os.deployment = {
           mode = "next-boot";
@@ -109,6 +134,8 @@ let
   bare = fleet.bare.config;
   sunshine = machine.systemd.services.t3os-sunshine.serviceConfig;
   desktop = builtins.fromJSON machine.environment.etc."t3os/streaming.json".text;
+  spaces = builtins.fromJSON machine.environment.etc."t3os/spaces.json".text;
+  bareSpaces = builtins.fromJSON bare.environment.etc."t3os/spaces.json".text;
   streamingTCP = [
     5900
     47984
@@ -250,6 +277,35 @@ assert lib.all (
 ) (builtins.attrValues bare.networking.firewall.interfaces);
 assert !(fleet.nova.config.systemd.services ? t3os-sunshine);
 assert !(fleet.nova.config.environment.etc ? "t3os/streaming.json");
+assert !(off.systemd.user.services ? t3os-spaced) && !(on.systemd.user.services ? t3os-spaced);
+assert !(live.systemd.user.services ? t3os-spaced);
+assert !(fleet.nova.config.systemd.user.services ? t3os-spaced);
+assert !(fleet.nova.config.systemd.user.sockets ? t3os-spaced);
+assert !(fleet.nova.config.environment.etc ? "t3os/spaces.json");
+assert customSpaces.t3os.spaces.enable && !customSpaces.t3os.streaming.enable;
+assert customSpaces.systemd.user.sockets.t3os-spaced.unitConfig.ConditionUser == "worker";
+assert customSpaces.systemd.user.services.t3os-spaced.unitConfig.ConditionUser == "worker";
+assert lib.any (p: p.name == "t3os-space") customSpaces.users.users.worker.packages;
+assert customSpaces.networking.firewall.allowedTCPPorts == [ 22 ];
+assert customSpaces.networking.firewall.interfaces == { };
+assert machine.t3os.spaces.enable;
+assert machine.systemd.user.sockets.t3os-spaced.unitConfig.ConditionUser == "agent";
+assert machine.systemd.user.sockets.t3os-spaced.socketConfig.ListenStream == "%t/t3os-spaces/ctl.sock";
+assert machine.systemd.user.sockets.t3os-spaced.socketConfig.SocketMode == "0600";
+assert machine.systemd.user.sockets.t3os-spaced.socketConfig.DirectoryMode == "0700";
+assert machine.systemd.user.services.t3os-spaced.unitConfig.ConditionUser == "agent";
+assert machine.systemd.user.services.t3os-spaced.serviceConfig.NoNewPrivileges;
+assert machine.systemd.user.units."t3os-space-.slice".overrideStrategy == "asDropin";
+assert lib.hasInfix "MemoryMax=6G" machine.systemd.user.units."t3os-space-.slice".text;
+assert lib.hasInfix "MemorySwapMax=1G" machine.systemd.user.units."t3os-space-.slice".text;
+assert spaces.resolution == "1440x900" && spaces.graceSeconds == 1800;
+assert spaces.maxSpaces == 40 && spaces.maxWaiting == 3 && spaces.displayBase == 101;
+assert bareSpaces.graceSeconds == 900 && bareSpaces.maxWaiting == 2;
+assert bareSpaces.memoryMax == "4G" && bareSpaces.memorySwapMax == "512M";
+assert bare.systemd.user.slices."t3os-space".sliceConfig.MemoryMax == "8G";
+assert !machine.boot.tmp.useTmpfs && !machine.boot.tmp.cleanOnBoot;
+assert !(lib.any (lib.hasInfix " /tmp ") machine.systemd.tmpfiles.rules);
+assert builtins.elem "systemd-tmpfiles-clean.timer" machine.systemd.additionalUpstreamSystemUnits;
 assert !machine.services.tailscale.enable;
 assert machine.services.tailscale.extraSetFlags == [ ];
 assert !(machine.systemd.services ? tailscaled-set);

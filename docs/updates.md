@@ -171,6 +171,24 @@ sudo journalctl -u nix-gc.service
 sudo nix-env --profile /nix/var/nix/profiles/system --list-generations
 ```
 
+## Temporary directory aging
+
+Appliances keep `/tmp` disk-backed (`boot.tmp.useTmpfs = false`, `boot.tmp.cleanOnBoot = false`)
+and retain NixOS's standard systemd `tmp.conf` rules:
+
+* `/tmp` files and directories become eligible for cleanup after **10 days** (`q /tmp 1777 root root 10d`).
+* `/var/tmp` files and directories become eligible for cleanup after **30 days** (`q /var/tmp 1777 root root 30d`).
+* `systemd-tmpfiles-clean.timer` runs `systemd-tmpfiles --clean` 15 minutes after boot and daily thereafter, using access, modification and status-change timestamps per `tmpfiles.d(5)`.
+
+`boot.tmp.cleanOnBoot` is left `false` so reboots do not wipe `/tmp` unexpectedly (enabling it
+adds a boot-time `D! /tmp` rule in `00-nixos.conf`, separate from daily aging). On a host,
+inspect the active rule and timer with:
+
+```sh
+cat /etc/tmpfiles.d/tmp.conf
+systemctl list-timers systemd-tmpfiles-clean.timer
+```
+
 ## Rollback
 
 To recover, choose a previous generation in systemd-boot, or run

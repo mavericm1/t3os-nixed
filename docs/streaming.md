@@ -85,8 +85,10 @@ same display. Changing the trusted interface's IP restarts Sunshine to
 update its pairing page. Reconnect Moonlight using the new address.
 
 From an agent shell, run `t3os desktop COMMAND` to use this same display
-and audio server. For a separate, short-lived Xvfb display, see
-[private screens](architecture.md#private-and-shared-screens).
+and audio server. For isolated per-agent X11 spaces with 30-minute post-use
+cleanup (viewable from a terminal inside `:90` via `t3os space view <slot|key>`
+or over SSH socket forwarding) and short-lived Xvfb displays, see
+[private and shared screens](architecture.md#private-and-shared-screens).
 
 ## Check the encoder
 

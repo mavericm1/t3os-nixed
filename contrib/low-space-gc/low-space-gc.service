@@ -1,0 +1,10 @@
+[Unit]
+Description=Collect unreachable Nix store paths below 8 GiB free
+
+[Service]
+ExecStart=/etc/profiles/per-user/%u/bin/python3 -I %h/.local/libexec/low_space_gc.py
+Restart=on-failure
+RestartSec=5min
+
+[Install]
+WantedBy=default.target

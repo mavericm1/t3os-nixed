@@ -1,0 +1,87 @@
+name: Update fleet inputs
+
+on:
+  schedule:
+    - cron: "17 6 1,15 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-fleet-inputs
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    if: github.ref_name == github.event.repository.default_branch
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Refresh lock and compare locked host configurations
+        id: refresh
+        run: python3 -Es .github/update_fleet.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        if: steps.refresh.outputs.changed == 'true'
+        with:
+          name: fleet-update-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proposal
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: refresh
+    if: needs.refresh.outputs.artifact != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.refresh.outputs.artifact }}
+          path: ${{ runner.temp }}/proposal
+          digest-mismatch: error
+      - name: Propose only the verified lockfile
+        env:
+          GH_TOKEN: ${{ secrets.FLAKE_UPDATE_TOKEN || github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+          BRANCH: t3os/refresh-lock-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          if [[ $(git ls-remote origin "refs/heads/$BASE" | cut -f1) != "$GITHUB_SHA" ]]; then
+            echo "::error::Fleet changed during evaluation. Rerun on the latest default branch."
+            exit 1
+          fi
+          existing=$(gh pr list --base "$BASE" --state open --limit 1000 \
+            --json headRefName,isCrossRepository,url \
+            --jq '.[] | select(.isCrossRepository == false and (.headRefName | startswith("t3os/refresh-lock-"))) | .url')
+          if [[ -n "$existing" ]]; then
+            echo "Review the pending lock update first: $existing" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          cp "$RUNNER_TEMP/proposal/flake.lock" flake.lock
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Refresh fleet flake inputs" -- flake.lock
+          git push origin "HEAD:refs/heads/$BRANCH"
+          if ! gh pr create --base "$BASE" --head "$BRANCH" \
+            --title "Refresh fleet flake inputs" --body-file "$RUNNER_TEMP/proposal/update-report.md"; then
+            # A lost response can mean the PR exists. Keep its branch if uncertain.
+            if prs=$(gh pr list --head "$BRANCH" --state all --json number --jq 'length') && [[ "$prs" == 0 ]]; then
+              git push --force-with-lease="refs/heads/$BRANCH:$(git rev-parse HEAD)" origin ":refs/heads/$BRANCH"
+            fi
+            exit 1
+          fi

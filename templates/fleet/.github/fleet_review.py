@@ -43,6 +43,8 @@ in {
     bluetooth = c.hardware.bluetooth.enable;
     deployment = c.t3os.deployment.mode or "manual";
     kernel = c.boot.kernelPackages.kernel.version;
+    systemPackages = builtins.attrNames (builtins.listToAttrs
+      (map (p: { inherit (p) name; value = null; }) c.environment.systemPackages));
     inherit (c.boot) kernelModules;
     mounts = builtins.attrNames c.fileSystems;
     encrypted = builtins.attrNames c.boot.initrd.luks.devices;

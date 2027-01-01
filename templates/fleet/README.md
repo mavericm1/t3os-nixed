@@ -83,3 +83,31 @@ For a required OS change read [the permitted settings](settings/hosts/README.md)
 and use `t3os-fleet start`, `check` and `submit`. Agents must leave managed
 instructions and scripts frozen. They can request a lockfile-only refresh
 through `t3os-fleet update` on machines configured with a GitHub input.
+
+## Scheduled input updates
+
+**Update fleet inputs** runs on the default branch at 06:17 UTC on the
+1st and 15th of each month. Use **Actions → Update fleet inputs → Run
+workflow** for an extra check. For a GitHub-backed distribution it refreshes
+the fleet lock, including T3OS Nixed, nixpkgs and sops-nix, within the
+configured refs. Local snapshots still use the operator procedure above.
+
+Enable **Allow GitHub Actions to create and approve pull requests** in the
+repository's Actions settings for the built-in token. On the PR, review
+the diff and select **Approve workflows to run** when prompted by
+[GitHub](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+For unattended checks, set the Actions secret `FLAKE_UPDATE_TOKEN` to a
+dedicated bot account's fine-grained token scoped to this repository with
+Contents and Pull requests read/write. Use an identity separate from the
+maintainer who approves the update. GitHub reviewer deployments exclude
+the PR author from trusted approvals.
+
+Wait for **Fleet ready** on the exact PR head before merging. Both signed
+and GitHub reviewer deployments require a successful PR evaluation.
+The updater never approves, merges or deploys.
+
+If inputs changed and evaluation passed, review the proposed revisions,
+host settings and system package changes. Check the build summaries for
+transitive package changes. A pending `t3os/refresh-lock-*` PR blocks a
+second proposal until merged or closed. After merging, follow the operator
+quick reference above. GitHub reviewer deployments may start automatically.

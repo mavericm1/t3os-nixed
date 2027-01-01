@@ -27,6 +27,7 @@ import secret_files
 import signing
 import signing_setup
 import updates
+import update_fleet
 
 REAL_NIX = os.getenv("T3OS_TEST_NIX") == "1"
 REPO = "test-owner/fleet"
@@ -502,6 +503,81 @@ class Fleet(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0, bad)
             self.assertIn("Unsupported fleet settings", result.stderr)
+
+    def test_scheduled_lock_update(self):
+        source = {"type": "github", "owner": "example", "repo": "os", "rev": "a" * 40}
+        lock = {
+            "root": "root",
+            "nodes": {
+                "root": {"inputs": {"t3os": "os"}},
+                "os": {"locked": source, "inputs": {"nixpkgs": "pkgs", "sops": "s"}},
+                "pkgs": {"locked": source | {"repo": "nixpkgs"}},
+                "s": {
+                    "locked": source | {"repo": "sops"},
+                    "inputs": {"pkgs": ["t3os", "nixpkgs"]},
+                },
+            },
+        }
+        path = Path("flake.lock")
+        path.write_text(json.dumps(lock))
+        commit("Pin distribution")
+        runner = self.root.parent / "runner"
+        runner.mkdir()
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {
+                    "RUNNER_TEMP": str(runner),
+                    "GITHUB_STEP_SUMMARY": str(runner / "summary"),
+                    "GITHUB_OUTPUT": str(runner / "outputs"),
+                },
+            )
+        )
+        execute = self.enterContext(patch.object(update_fleet, "run"))
+        update_fleet.main()
+        execute.assert_called_with(
+            "nix", "flake", "update", "t3os/nixpkgs", "t3os/sops"
+        )
+        self.assertFalse((runner / "proposal").exists())
+
+        def refresh(*args):
+            if args[:3] == ("nix", "flake", "update"):
+                lock["nodes"]["pkgs"]["locked"]["rev"] = "b" * 40
+                path.write_text(json.dumps(lock))
+
+        execute.side_effect = refresh
+        host = {
+            "system": "x86_64-linux",
+            "output": "old",
+            "review": {"systemPackages": ["foo-1"]},
+        }
+        new = host | {"output": "new", "review": {"systemPackages": ["foo-2"]}}
+        with patch.object(
+            update_fleet, "inventory", side_effect=[{"atlas": host}, {"atlas": new}]
+        ):
+            update_fleet.main()
+        body = (runner / "proposal/update-report.md").read_text()
+        for item in (
+            "t3os/nixpkgs",
+            "example/nixpkgs/compare/",
+            "atlas",
+            "foo-1",
+            "foo-2",
+            "t3os-fleet approve",
+            "nixos-rebuild boot",
+        ):
+            self.assertIn(item, body)
+        self.assertNotIn("example/os/compare/", body)
+        self.assertEqual(
+            (runner / "proposal/flake.lock").read_bytes(), path.read_bytes()
+        )
+        self.assertEqual((runner / "outputs").read_text(), "changed=true\n")
+
+        execute.reset_mock()
+        source["type"] = "path"
+        path.write_text(json.dumps(lock))
+        update_fleet.main()
+        execute.assert_not_called()
 
     def test_review_covers_new_removed_unchanged_and_escaped_data(self):
         info = {"system": "aarch64-linux", "output": "same", "review": {"kernel": "6"}}

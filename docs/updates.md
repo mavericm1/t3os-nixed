@@ -64,6 +64,20 @@ Choose the command matching the fleet input. Each preview and publication
 uses a fresh isolated clone. Compare the reviewed PR with your preview
 because upstream can move between the two commands.
 
+### Twice-monthly fleet PRs
+
+New fleets include [scheduled updates](../templates/fleet/README.md#scheduled-input-updates).
+Existing fleets retain their own CI when they update the OS. To opt in,
+first bring [fleet evaluation](deployment.md) up to date. Review and copy
+`.github/fleet_review.py`, `.github/update_fleet.py` and
+`.github/workflows/update-fleet.yml` from [the template](../templates/fleet/)
+into the same paths on the fleet default branch. Preserve local policies.
+Configure PR permissions as described in the template README and dispatch
+the workflow once to verify it. This schedule is independent of the OS
+repository's own lockfile updates.
+
+### Operator-initiated updates
+
 **Published flake.** In the operator's fleet checkout, run the following.
 
 ```sh

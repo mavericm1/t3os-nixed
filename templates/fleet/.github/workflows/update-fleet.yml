@@ -77,5 +77,11 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Refresh fleet flake inputs" -- flake.lock
           git push origin "HEAD:refs/heads/$BRANCH"
-          gh pr create --base "$BASE" --head "$BRANCH" \
-            --title "Refresh fleet flake inputs" --body-file "$RUNNER_TEMP/proposal/update-report.md"
+          if ! gh pr create --base "$BASE" --head "$BRANCH" \
+            --title "Refresh fleet flake inputs" --body-file "$RUNNER_TEMP/proposal/update-report.md"; then
+            # A lost response can mean the PR exists. Keep its branch if uncertain.
+            if prs=$(gh pr list --head "$BRANCH" --state all --json number --jq 'length') && [[ "$prs" == 0 ]]; then
+              git push --force-with-lease="refs/heads/$BRANCH:$(git rev-parse HEAD)" origin ":refs/heads/$BRANCH"
+            fi
+            exit 1
+          fi

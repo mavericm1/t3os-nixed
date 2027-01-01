@@ -12,7 +12,8 @@ from fleet_review import FLAGS, inventory, output, plan, report
 ROLLOUT = """
 ## After maintainer review and merge
 
-Wait for **Fleet ready** before merging. See its build summaries for package
+If GitHub shows **Approve workflows to run**, review the diff and approve
+the checks. Wait for **Fleet ready** before merging. See its summaries for package
 closure changes, including dependencies beyond the system packages below.
 This PR does not update the per-user T3 Code application.
 
@@ -74,6 +75,16 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
+def pr_body(body):
+    if len(body) <= 60000:
+        return body
+    # Keep whole lines so HTML tags and escaped package names stay intact.
+    cut = body[:60000].rpartition("\n")[0]
+    if cut.rfind("<pre>") > cut.rfind("</pre>"):
+        cut += "\n</pre>"
+    return cut + "\n\n… See the Update fleet inputs run for the full report."
+
+
 def main():
     lock = Path("flake.lock")
     before = inputs(json.loads(lock.read_text()))
@@ -83,6 +94,10 @@ def main():
         )
         return
 
+    refresh(lock, before)
+
+
+def refresh(lock, before):
     run("nix", "flake", "update")
     # A parent update can import the distribution's own, older lockfile.
     current = inputs(json.loads(lock.read_text()))
@@ -100,15 +115,10 @@ def main():
     after = inputs(json.loads(lock.read_text()))
     body = f"## Updated fleet inputs\n\n{changes(before, after)}\n\n{ROLLOUT}\n{impact}"
     report(body)
-    if len(body) > 60000:
-        body = (
-            body[:60000]
-            + "\n</pre>\n… See the Update fleet inputs run for the full report."
-        )
     proposal = Path(os.environ["RUNNER_TEMP"]) / "proposal"
     proposal.mkdir()
     shutil.copyfile(lock, proposal / "flake.lock")
-    (proposal / "update-report.md").write_text(body + "\n")
+    (proposal / "update-report.md").write_text(pr_body(body) + "\n")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as outputs:
         print("changed=true", file=outputs)
 

@@ -93,11 +93,18 @@ the fleet lock, including T3OS Nixed, nixpkgs and sops-nix, within the
 configured refs. Local snapshots still use the operator procedure above.
 
 Enable **Allow GitHub Actions to create and approve pull requests** in the
-repository's Actions settings for the built-in token. To trigger PR CI
-without relying on bot event handling, set the Actions secret
-`FLAKE_UPDATE_TOKEN` to a dedicated token scoped to this repository with
-Contents and Pull requests read/write. Keep **Fleet ready** and maintainer
-review required. The updater never approves, merges or deploys.
+repository's Actions settings for the built-in token. On the PR, review
+the diff and select **Approve workflows to run** when prompted by
+[GitHub](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+For unattended checks, set the Actions secret `FLAKE_UPDATE_TOKEN` to a
+dedicated bot account's fine-grained token scoped to this repository with
+Contents and Pull requests read/write. Use an identity separate from the
+maintainer who approves the update. GitHub reviewer deployments exclude
+the PR author from trusted approvals.
+
+Wait for **Fleet ready** on the exact PR head before merging. Both signed
+and GitHub reviewer deployments require a successful PR evaluation.
+The updater never approves, merges or deploys.
 
 If inputs changed and evaluation passed, review the proposed revisions,
 host settings and system package changes. Check the build summaries for

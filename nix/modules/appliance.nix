@@ -15,6 +15,7 @@ in
     ./garbage-collection.nix
     ./github.nix
     ./graphics.nix
+    ./spaces.nix
     ./streaming.nix
   ];
 

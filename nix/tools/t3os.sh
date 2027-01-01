@@ -33,6 +33,14 @@ case ${1:-help} in
     fi
     exec t3os-desktop "$@"
     ;;
+  space)
+    shift
+    if ! command -v t3os-space >/dev/null; then
+      echo "Per-agent screens require the T3OS Nixed spaces module." >&2
+      exit 1
+    fi
+    exec t3os-space "$@"
+    ;;
   screen)
     shift
     command_prefix=()
@@ -56,6 +64,7 @@ case ${1:-help} in
     echo 't3os guide     Read the agent workflow'
     echo 't3os doctor    Check the tools on PATH'
     echo 't3os screen [--share] COMMAND [ARG...]    Private Linux display with optional SSH viewing'
+    echo 't3os space COMMAND [ARG...]    Per-agent X11 screens with 30-minute post-use cleanup'
     echo 't3os desktop COMMAND [ARG...]    Launch on the active Sunshine desktop'
     ;;
   *) echo "Unknown command $1. Run t3os --help." >&2; exit 2 ;;

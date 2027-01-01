@@ -84,10 +84,10 @@ Approved merge ── administrator or opted-in host ──> checked generation
 | Node managers, pnpm, Bun, Vite+, Python, pip, Go, Rust and build-essential | Node, pnpm, Python and uv in the portable set. Bun, Go, Rust, Cargo, GCC, Make and pkg-config on the appliance. Use a project flake or lockfile for alternate runtimes, Vite+, Pillow and other dependencies. |
 | Git, git-lfs, gh, fd-find, ripgrep, jq, tmux and developer utilities | Portable CLI tools plus appliance packages for profiling, media, DNS, Git inspection and usage reporting. See the actual [package lists](../nix/tools/default.nix). |
 | Chrome apt repo, Playwright library lists, fonts and Ubuntu sandbox exceptions | Nixpkgs Chromium and its dependency closure. Keep sandboxing on. Pin Playwright and compatible browser builds in the project dev shell. |
-| Per-agent desktops, screen sharing and GUI hooks | `t3os screen` creates a temporary Xvfb display. `--share` adds Openbox and TigerVNC through an account-private Unix socket. [The persistent desktop](streaming.md) runs Xvnc for VNC and shares it with Sunshine for Moonlight video, audio and app shortcuts. |
+| Per-agent desktops, screen sharing and GUI hooks | `t3os space` runs per-agent Xvnc displays (`:101`–`:140`) in memory-capped systemd user slices with Unix-only VNC sockets and 30-minute post-use cleanup. `t3os screen` creates a temporary Xvfb display (`--share` adds Openbox and TigerVNC over a private Unix socket). [The persistent desktop](streaming.md) runs Xvnc on `:90` for VNC and shares it with Sunshine for Moonlight video, audio and app shortcuts. |
 | Netplan, networkd dispatcher, Avahi, chrony and Wi-Fi hooks | NetworkManager with Wi-Fi power saving disabled on the appliance, Avahi discovery and NixOS time synchronization. Hardware-specific Wi-Fi fixes stay local to each host. |
 | SSH drop-ins, nftables rules and Tailscale join scripts | Key-only SSH, NixOS firewall and optional target-specific Tailscale login. T3 binds loopback. LAN and tailnet clients use explicit forwarding or reviewed firewall rules. |
-| XFS workspace and separate T3 data, disk-backed temporary space | XFS home and T3 volumes, ext4 root, disk-backed `/tmp` and compressed zram swap. LUKS2 is optional for all three data volumes. |
+| XFS workspace and separate T3 data, disk-backed temporary space | XFS home and T3 volumes, ext4 root, disk-backed `/tmp` (aged out after 10 days by systemd `tmp.conf`, `/var/tmp` after 30 days) and compressed zram swap. LUKS2 is optional for all three data volumes. |
 | Login limits, inotify, sleep prevention, panic and watchdog units | PAM and systemd file descriptor limits, NixOS watcher and map-count defaults, logind and sleep settings, panic reboot and systemd watchdog when hardware supports it. No custom connectivity reboot loop. |
 | Desktop installer, laptop battery cap, CPU policy, vendor drivers and console artwork | Portable Nix for existing desktops. Use explicit hardware roles for battery, CPU and vendor workarounds. The live console uses standard NixOS tools. |
 | Installation ping and remote access helpers | No project install ping. Managed T3 Code telemetry is disabled through its environment. Third-party tools and network services have their own behavior. |
@@ -97,16 +97,45 @@ media and installed operating system are built entirely from NixOS modules.
 
 ## Private and shared screens
 
-The [shared workspace](streaming.md) starts at boot. VNC and Moonlight
-control the same Xvnc display over Tailscale. `t3os desktop COMMAND` opens
-an app there. The service runs as the agent and can be stopped independently
-of T3 Code. It checks that Openbox owns the display, tint2 is visible and
-Sunshine requires authentication before reporting ready.
+The appliance supports three independent display lifecycles:
 
-On Linux, `t3os screen COMMAND` creates a private 1440×900 display for the
-lifetime of a command. There is no global `DISPLAY`. For several commands
-on the same display use `t3os screen bash`. Displays separate sessions
-within one account. Processes sharing the same UID still share trust.
+1. **Shared persistent desktop (`t3os desktop COMMAND`)**: [The shared workspace](streaming.md)
+   starts at boot on `:90`. VNC and Moonlight control the same Xvnc display over Tailscale.
+   The service runs as the agent and can be stopped independently of T3 Code. It checks that
+   Openbox owns the display, tint2 is visible and Sunshine requires authentication before
+   reporting ready.
+2. **Per-agent reusable spaces (`t3os space ...`)**: The socket-activated user service
+   `t3os-spaced` allocates private 1440×900 Xvnc displays (`:101`–`:140`) on demand, each
+   inside its own systemd slice (`t3os-space-N.slice`, default `MemoryMax=6G`,
+   `MemorySwapMax=1G`, `TasksMax=512`). Control and viewer sockets live under
+   `/run/user/<uid>/t3os-spaces/` (mode `0700`/`0600`, no TCP ports), so they remain
+   reachable from both agent shells and the `:90` shared desktop despite `t3os-sunshine`'s
+   `PrivateTmp=true`. Ephemeral Chromium profiles live on `/home` under
+   `~/.cache/t3os/spaces/<alloc-id>/chromium` and are deleted automatically when a space
+   ends, while `~/Downloads/screen-<N>` is preserved. Spaces stay active while held
+   (`t3os space hold` or `t3os space exec`), enter a 30-minute grace period after use
+   (reconnecting with the same `--key` cancels expiry), and evict the oldest disconnected
+   space if more than three are waiting.
+
+   ```sh
+   t3os space ensure --key task-a --label "Login flow"
+   t3os space browser --key task-a https://example.com
+   t3os space exec --key task-a -- xdotool getdisplaygeometry
+   t3os space hold --key task-a              # keep active until Ctrl+C / SIGTERM
+   t3os space view task-a --print-ssh        # SSH Unix-socket tunnel instructions
+   t3os space stop task-a
+   ```
+
+   Opening a VNC viewer does not hold a lease, detached commands started with `t3os space run`
+   or `t3os space browser` still expire after the grace period if nothing holds the space,
+   and restarting `t3os-spaced` tears down existing spaces cleanly. From a terminal inside the
+   `:90` shared desktop, use `t3os space list`, `view`, `run`, and `browser` (`t3os space exec`
+   uses `systemd-run --user --scope`, which requires an ordinary user session cgroup).
+3. **One-shot portable screens (`t3os screen [--share] COMMAND`)**: On Linux,
+   `t3os screen COMMAND` creates a private 1440×900 Xvfb display for the lifetime of a
+   command. There is no global `DISPLAY`. For several commands on the same display use
+   `t3os screen bash`. Displays separate sessions within one account. Processes sharing
+   the same UID still share trust.
 
 To let an operator watch or interact, run the following in an agent session.
 
@@ -144,5 +173,5 @@ application ends sharing and removes the remote socket.
 | Larger rollouts | Coordinate the existing per-machine deployment policies in waves with application-level health monitoring. |
 | Unattended encrypted reboots | Evaluate hardware-backed unlock, boot integrity and recovery on the target hardware. Current LUKS2 installs require console access. |
 | Higher availability on unreliable networks | Monitor network health first. Bound retries and test recovery per hardware model before enabling automatic resets. |
-| Several simultaneous desktops | Add separate systemd scopes and displays, memory limits and idle cleanup. The current Sunshine host has one shared agent display. |
+| Several simultaneous desktops | Configured via [spaces.nix](../nix/modules/spaces.nix) (`t3os.spaces.*`) with per-space slices, memory/swap limits and 30-minute cleanup. The Sunshine host remains one shared agent display on `:90`. |
 | Strict isolation between agents | Run separate accounts, VMs or separate machines. A shared account gives its projects access to the same files and credentials. |

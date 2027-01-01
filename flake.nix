@@ -86,6 +86,7 @@
         // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
           iso = self.nixosConfigurations.live.config.system.build.isoImage;
           test-deployment = import ./tests/deployment.nix { inherit pkgs; };
+          test-spaces = import ./tests/spaces.nix { inherit pkgs; };
           test-iso = pkgs.writeShellApplication {
             name = "t3os-test-iso";
             runtimeInputs = [

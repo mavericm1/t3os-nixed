@@ -9,6 +9,7 @@ nix flake check --all-systems --no-build --no-update-lock-file \
 nix run .#test-fleet
 T3OS_TEST_BUILD=1 nix run .#test-fleet -- Fleet.test_review_real_host_diff
 nix build --no-link .#test-deployment
+nix build --no-link .#test-spaces
 nix run .#test-iso
 nix run .#test-iso -- --wifi
 nix run .#test-iso -- --personalized --wifi
@@ -61,6 +62,23 @@ nix run .#test-iso -- --stream
   that the newest eight system generations and the separate user profile
   survive. After reboot, the test advances the guest clock to verify that
   an unreferenced store path survives day 14 and is collected on day 15.
+* The [per-agent spaces and `/tmp` cleanup VM](../tests/spaces.nix)
+  (`nix build --no-link .#test-spaces`) exercises socket activation of
+  `t3os-spaced` as the unprivileged agent, two concurrent isolated Xvnc +
+  Openbox displays with negative `Xauthority` checks and zero new TCP
+  listeners, per-space and aggregate cgroup memory/swap/task limits,
+  literal argument preservation in `t3os space exec`, detached `t3os space run`,
+  isolated Chromium launches via `t3os space browser`, RFB viewer socket
+  access both directly and from inside `t3os-sunshine`'s `PrivateTmp`
+  namespace, `maxWaiting` eviction with `~/Downloads/screen-N` preservation,
+  hold/disconnect/reconnect reuse, grace-period teardown and inherited
+  NixOS 10-day `/tmp` and 30-day `/var/tmp` aging (including day-9 survival
+  and day-11 removal) on a disk-backed root filesystem.
+  [Space unit tests](../tests/test_spaces.py) cover slot allocation,
+  FIFO/symlink lock safety, concurrent single-flight creation, ABA lease
+  isolation, launch-vs-teardown serialization, shutdown draining, failed
+  cleanup retry, URL validation, symlink-safe deletion, Unix socket RPC
+  and deterministic 30-minute timer transitions.
 * [USB acceptance tests](../tests/usb.py) require x86-64 Linux with access
   to `/dev/kvm`. Allow 8 GiB guest RAM, about 15 GiB temporary space and
   space for Nix store paths. The test boots an OVMF guest with the read-only

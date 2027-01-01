@@ -162,6 +162,17 @@ FlakeHub and diagnostic telemetry disabled):
   `magic-nix-cache-action` so multi-gigabyte ISO images do not evict cached PR check
   and VM derivations. Note that GitHub's manual dispatch UI only lists workflows
   present on the repository's default branch (`main`).
+* **Automatic `flake.lock` refresh ([Update flake.lock](../.github/workflows/update-flake-lock.yml))**:
+  active once merged to the default branch (`main`), running weekly (Mondays at
+  06:00 UTC) against `dev` or on manual dispatch against `dev`/`main`. A
+  read-only job runs `nix flake update` and verifies `nix flake check`, then a
+  separate write-enabled job opens or updates a `chore/update-flake-lock-<base>`
+  PR with the verified `flake.lock`. Without a custom token, `GITHUB_TOKEN`
+  requires enabling *Allow GitHub Actions to create and approve pull requests* in
+  repository settings and `GITHUB_TOKEN`-generated PR CI runs require manual
+  maintainer approval; configure an optional `FLAKE_UPDATE_TOKEN` repository
+  secret (`Contents: Read and write`, `Pull requests: Read and write`) to run
+  full PR CI automatically without approval.
 * Branch protection can require the single aggregate **`CI ready`** check.
 
 ## Publish a generic ISO

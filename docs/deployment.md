@@ -233,6 +233,12 @@ seconds. Choose long-running units that start during boot.
 
 ## Existing fleet repositories
 
+If a build fails with `no space left on device`, copy the **Make room for
+both NixOS generations** step from the [fleet workflow](../templates/fleet/.github/workflows/evaluate.yml)
+into your build job before checkout. On GitHub-hosted runners with less
+than 40 GiB free, it removes unused SDKs so Nix can build the proposed
+system and its baseline. It skips self-hosted runners.
+
 An OS input update brings in the [NixOS service](../nix/modules/deployment.nix).
 It does not replace operator-owned template files in an existing fleet.
 Compare your files with the [fleet starter](../templates/fleet) and merge

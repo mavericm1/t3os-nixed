@@ -63,6 +63,8 @@ Approved merge ── administrator or opted-in host ──> checked generation
   an independent GitHub review and [SSH approval](signed-deployments.md)
   of a merged PR with passing checks. It verifies the approved tree, builds
   locally and uses NixOS generations for trials, boot staging and recovery.
+  The administrator can [queue a check](deployment.md#check-now-from-a-workstation)
+  over SSH through a no-argument helper while the timer is active.
 
 ## What replaces Ubuntu
 
@@ -73,7 +75,7 @@ Approved merge ── administrator or opted-in host ──> checked generation
 | Custom ISO per user, password hash, keys and network credentials | Reusable generic media or [private presets](custom-iso.md). Choose the login and local password at install time. GitHub access and tailnet login are separate choices. |
 | APT sources, dpkg, PPAs, release layer, snap removal, kdump exclusions | Pinned Nixpkgs packages and NixOS options. No APT, snapd or Ubuntu service cleanup. GitHub CLI and Tailscale come from Nixpkgs. |
 | Kernel repository, firmware, GRUB maintenance, needrestart and unattended app upgrades | NixOS kernel and redistributable firmware, systemd-boot, limited boot entries, reviewed input refreshes and generation rollback. Hardware-specific quirks belong in host modules. |
-| Privileged first-boot package downloads and passwordless sudo | Prebuilt tools, direct commands, `nix run`, `nix shell` and project `nix develop`. A separate human operator supplies the sudo password. |
+| Privileged first-boot package downloads and passwordless sudo | Prebuilt tools, direct commands, `nix run`, `nix shell` and project `nix develop`. A separate human operator supplies the sudo password except for the deployment check above. |
 | Agent setup and Bash hooks | Bash, Codex and OpenCode, a systemd user service, root-maintained guidance and per-session display commands. Claude Code is an opt-in unfree package. |
 | T3 Code and update timers | Checksum-verified upstream installer, `nix-ld` on Linux and native `t3 update` with optional version pin. A restart is explicit for manual updates. |
 | Node managers, pnpm, Bun, Vite+, Python, pip, Go, Rust and build-essential | Node, pnpm, Python and uv in the portable set. Bun, Go, Rust, Cargo, GCC, Make and pkg-config on the appliance. Use a project flake or lockfile for alternate runtimes, Vite+, Pillow and other dependencies. |

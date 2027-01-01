@@ -60,6 +60,11 @@ Use a separate root-only reader and choose trusted GitHub reviewers or
 For a personal fleet, run `t3os-fleet setup-signing atlas` from a trusted
 workstation. After the one-time bootstrap, merge a reviewed PR and use
 `t3os-fleet approve atlas` to authorize that exact revision for Atlas.
+Answer **y** after signing to check immediately over administrator SSH.
+Once hosts activate the updated deployment module, one confirmation
+covers the selected hosts without per-host sudo passwords.
+For a later [deployment check](https://github.com/mavericm1/t3os-nixed/blob/main/docs/deployment.md#check-now-from-a-workstation),
+run `t3os-fleet check-now atlas` or `t3os-fleet check-now --all`.
 
 ## Self-enrollment
 

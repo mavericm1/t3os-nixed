@@ -1,10 +1,13 @@
 """Local Git remotes, disposable SSH keys, and synthetic GitHub metadata."""
 
+import json
 import os
 import subprocess
 import sys
 import time
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -14,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nix/operator"))
 sys.path.insert(0, str(ROOT / "nix/deployment"))
 import activate
+import fleet
 import proposals
 import signing
 import signing_setup
@@ -156,6 +160,187 @@ class Signed(unittest.TestCase):
     def read(self):
         return self.github.approved(self.github.tip())
 
+    def operator(self, *args, answers=(), tty=True):
+        output = StringIO()
+        with (
+            patch.object(sys, "argv", ["t3os-fleet", *args, "--repo", REPO]),
+            patch.object(sys.stdin, "isatty", return_value=tty),
+            patch("builtins.input", side_effect=answers),
+            redirect_stdout(output),
+        ):
+            fleet.main()
+        return output.getvalue()
+
+    def ssh_endpoint(self, policies):
+        # The disposable Git remote and CLI are real. Only SSH is simulated.
+        binary = self.work / "ssh"
+        binary.write_text(
+            f"""#!{sys.executable}
+import json, sys
+from pathlib import Path
+root = Path(__file__).parent
+with (root / "connections").open("a") as log:
+    print(json.dumps(sys.argv[1:]), file=log)
+policy = json.loads((root / "hosts.json").read_text()).get(sys.argv[-2])
+if not policy:
+    sys.exit(255)
+if sys.argv[-1] == "cat /etc/t3os/deployment.json":
+    print(json.dumps(policy))
+elif "sudo -n /etc/t3os/check-now" in sys.argv[-1] and policy.get("legacy"):
+    sys.exit(21)
+"""
+        )
+        binary.chmod(0o700)
+        (self.work / "hosts.json").write_text(json.dumps(policies))
+        self.enterContext(
+            patch.dict(
+                os.environ, PATH=str(self.work) + os.pathsep + os.environ["PATH"]
+            )
+        )
+        return self.work / "connections"
+
+    def test_check_now_uses_saved_target_without_a_sudo_prompt(self):
+        self.signer.save(["atlas"], target="mira@atlas.local")
+        connections = self.ssh_endpoint(
+            {"mira@atlas.local": self.config | {"mode": "automatic"}}
+        )
+        output = self.operator("check-now", "atlas", answers=["y"])
+        commands = [json.loads(row) for row in connections.read_text().splitlines()]
+        self.assertEqual({cmd[-2] for cmd in commands}, {"mira@atlas.local"})
+        for cmd in commands:
+            self.assertIn("StrictHostKeyChecking=yes", cmd)
+            self.assertIn("ForwardAgent=no", cmd)
+        starts = [cmd for cmd in commands if "sudo" in cmd[-1]]
+        self.assertEqual(len(starts), 1)
+        self.assertIn("-n", starts[0])
+        self.assertIn("-T", starts[0])
+        self.assertNotIn("-t", starts[0])
+        self.assertTrue(starts[0][-1].endswith("sudo -n /etc/t3os/check-now"))
+        self.assertIn("queued", output)
+
+    def test_check_now_fleet_continues_past_an_offline_host(self):
+        self.signer.save(["atlas"], target="offline")
+        self.signer.save(["retired"], target="retired")
+        connections = self.ssh_endpoint(
+            {"nova": self.config | {"host": "nova", "mode": "next-boot"}}
+        )
+        with self.assertRaisesRegex(ValueError, "atlas"):
+            self.operator("check-now", "--all", answers=["yes"])
+        commands = [json.loads(row) for row in connections.read_text().splitlines()]
+        self.assertEqual({cmd[-2] for cmd in commands}, {"offline", "nova"})
+        self.assertEqual([cmd[-2] for cmd in commands if "sudo" in cmd[-1]], ["nova"])
+
+    def test_older_hosts_require_an_explicit_choice_to_prompt_for_sudo(self):
+        connections = self.ssh_endpoint(
+            {"atlas": self.config | {"mode": "automatic", "legacy": True}}
+        )
+        with self.assertRaisesRegex(ValueError, "atlas"):
+            self.operator("check-now", "atlas", answers=["y"])
+        attempts = [json.loads(row) for row in connections.read_text().splitlines()]
+        self.assertTrue(all("-T" in cmd for cmd in attempts))
+        self.assertEqual(sum("sudo" in cmd[-1] for cmd in attempts), 1)
+
+        output = self.operator(
+            "check-now", "atlas", "--ask-sudo-password", answers=["y"]
+        )
+        self.assertIn("queued", output)
+        cmd = json.loads(connections.read_text().splitlines()[-1])
+        self.assertIn("-t", cmd)
+        self.assertTrue(
+            cmd[-1].endswith("sudo systemctl start --no-block t3os-deploy.service")
+        )
+
+    def test_signing_offers_an_immediate_check_for_the_approved_scope(self):
+        self.signer.save(["atlas"], target="mira@atlas")
+        connections = self.ssh_endpoint(
+            {
+                "mira@atlas": self.config | {"mode": "automatic"},
+                "nova": self.config | {"host": "nova", "mode": "next-boot"},
+            }
+        )
+        confirm = "approve " + self.revision.commit[:8]
+        self.operator("approve", "atlas", answers=["n", confirm, ""])
+        self.assertFalse(connections.exists())
+        proof = self.read().proof
+        self.operator("approve", "atlas", "--preview")
+        self.assertFalse(connections.exists())
+        self.operator("approve", "atlas", answers=["y"])
+        self.assertEqual(self.read().proof, proof)
+        self.operator("approve", "--all", answers=["n", confirm, "y"])
+        commands = [json.loads(row) for row in connections.read_text().splitlines()]
+        starts = [cmd for cmd in commands if "sudo" in cmd[-1]]
+        self.assertEqual(
+            [cmd[-2] for cmd in starts], ["mira@atlas", "mira@atlas", "nova"]
+        )
+        for cmd in starts:
+            self.assertIn("-T", cmd)
+            self.assertTrue(cmd[-1].endswith("sudo -n /etc/t3os/check-now"))
+
+    def test_offline_host_does_not_undo_a_published_approval(self):
+        self.ssh_endpoint({})
+        with self.assertRaisesRegex(ValueError, "approval remains published"):
+            self.operator(
+                "approve",
+                "atlas",
+                answers=["n", "approve " + self.revision.commit[:8], "y"],
+            )
+        self.assertEqual(
+            self.read().proof.tag, signatures.tag_name(self.revision.commit, "atlas")
+        )
+        self.assertEqual(self.signer.history()["atlas"]["commit"], self.revision.commit)
+
+    def test_check_now_preview_override_and_cancel_leave_hosts_untouched(self):
+        self.signer.save(["atlas"], target="old-alias")
+        self.key.unlink()  # A check does not need the private signing key.
+        connections = self.ssh_endpoint(
+            {"other-alias": self.config | {"mode": "automatic"}}
+        )
+        args = ("check-now", "atlas", "--target", "other-alias")
+        preview = self.operator(*args, "--preview", tty=False)
+        self.assertIn("other-alias", preview)
+        self.assertNotIn("old-alias", preview)
+        self.operator(*args, answers=[""])
+        self.assertFalse(connections.exists())
+        self.operator(*args, answers=["y"])
+        self.assertIn("other-alias", connections.read_text())
+        self.assertEqual(self.signer.history()["atlas"]["target"], "old-alias")
+
+    def test_check_now_skips_manual_hosts_and_refuses_unrelated_policies(self):
+        connections = self.ssh_endpoint({"atlas": self.config | {"mode": "manual"}})
+        self.assertIn("manual", self.operator("check-now", "atlas", answers=["y"]))
+        for change in (
+            {"host": "nova"},
+            {"repository": "other/fleet"},
+            {"baseBranch": "other"},
+            {"mode": "unknown"},
+        ):
+            with self.subTest(change=change):
+                (self.work / "hosts.json").write_text(
+                    json.dumps({"atlas": self.config | {"mode": "automatic"} | change})
+                )
+                with self.assertRaisesRegex(ValueError, "atlas"):
+                    self.operator("check-now", "atlas", answers=["y"])
+        self.assertNotIn("sudo", connections.read_text())
+
+    def test_check_now_rejects_invalid_scope_and_target_before_ssh(self):
+        connections = self.ssh_endpoint({})
+        for args, message in [
+            (("atlas", "--target", "mira@host other"), "SSH"),
+            (("--all", "--target", "other"), "one host"),
+            (("absent",), "not enrolled"),
+            (("wrong/name",), "hostname"),
+        ]:
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, message):
+                self.operator("check-now", *args)
+        with self.assertRaisesRegex(ValueError, "interactive"):
+            self.operator("check-now", "atlas", tty=False)
+        with (
+            patch.object(proposals, "is_agent", return_value=True),
+            self.assertRaisesRegex(ValueError, "Operator"),
+        ):
+            self.operator("check-now", "--all", "--preview")
+        self.assertFalse(connections.exists())
+
     def test_real_sign_and_fetch(self):
         self.assertIsNone(self.read())
         self.approve()
@@ -212,15 +397,17 @@ class Signed(unittest.TestCase):
             signing_setup.bootstrap(self.args)
         self.assertFalse(calls)
         verify.assert_not_called()
+        self.args.target = "mira@atlas.local"
         with patch("builtins.input", return_value="boot atlas"):
             signing_setup.bootstrap(self.args)
         verify.assert_called_once_with(
-            "mira@atlas", "atlas", "test-age", bootstrap=True
+            "mira@atlas.local", "atlas", "test-age", bootstrap=True
         )
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][:4], ("nixos-rebuild", "boot", "--flake", ".#atlas"))
         self.assertIn("--ask-sudo-password", calls[0])
-        self.assertEqual(calls[0].count("mira@atlas"), 2)
+        self.assertEqual(calls[0].count("mira@atlas.local"), 2)
+        self.assertEqual(self.signer.history()["atlas"]["target"], "mira@atlas.local")
         self.assertEqual(self.signer.history()["atlas"]["commit"], self.revision.commit)
         with self.assertRaisesRegex(ValueError, "receipt"):
             signing_setup.bootstrap(self.args)

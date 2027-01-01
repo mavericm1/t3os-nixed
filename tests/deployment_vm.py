@@ -5,7 +5,8 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, sys.argv.pop(1))
+DEPLOYMENT = Path(sys.argv.pop(1))
+sys.path.insert(0, str(DEPLOYMENT))
 import activate
 import deploy
 import signatures
@@ -26,6 +27,8 @@ def prepare():
     git("config", "user.name", "VM Test")
     git("config", "user.email", "test@example.invalid")
     (REMOTE / "flake.lock").write_text("{}")
+    (REMOTE / "hosts/machine").mkdir(parents=True)
+    (REMOTE / "hosts/machine/default.nix").write_text("{}")
     subprocess.run(
         ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", KEY], check=True
     )
@@ -98,6 +101,26 @@ def prebuilt(checkout, host, out):
     return activate.generation((checkout / "target").read_text())
 
 
+def trigger(paused):
+    """Confirm once on the workstation. No host gets a password."""
+    import pexpect
+
+    with pexpect.spawn(
+        sys.executable,
+        ["-Esu", __file__, str(DEPLOYMENT), "operator"],
+        encoding="utf-8",
+        timeout=30,
+    ) as cli:
+        cli.expect_exact("Check now over SSH?")
+        cli.sendline("y")
+        expected = "timer inactive" if paused else "check queued"
+        if cli.expect_exact([expected, "password for mira"]):
+            raise RuntimeError("The deployment check requested a sudo password")
+        cli.expect(pexpect.EOF)
+    if cli.exitstatus != 0:
+        raise RuntimeError("Immediate deployment check failed")
+
+
 if __name__ == "__main__":
     action = sys.argv[1]
     if action == "prepare":
@@ -108,6 +131,23 @@ if __name__ == "__main__":
         git("commit", "-qm", "Test deployment")
     elif action == "sign":
         sign()
+    elif action == "trigger":
+        trigger(sys.argv[2] == "paused")
+    elif action == "operator":
+        sys.path.insert(0, str(DEPLOYMENT.parent / "operator"))
+        import fleet
+
+        GitHub.url = REMOTE.as_uri()
+        sys.argv = [
+            "t3os-fleet",
+            "check-now",
+            "machine",
+            "--repo",
+            REPO,
+            "--target",
+            "mira@127.0.0.1",
+        ]
+        fleet.main()
     elif action == "pull":
         deploy.GitHub = LocalFleet
         deploy.build = prebuilt

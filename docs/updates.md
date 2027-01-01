@@ -113,7 +113,9 @@ on trusted builders separately, or retain the local snapshot.
 
 Review the source and lockfile together. Wait for fleet checks and merge
 the PR. For SSH deployments, [preview and sign the merged revision](signed-deployments.md#approve-a-merged-change)
-for one test host. Verify that host before [signing the same revision for the fleet](signed-deployments.md#roll-out-to-all-hosts).
+for one test host. Answer **y** to check immediately or use
+[Fleet → Check now](deployment.md#check-now-from-a-workstation) later.
+Verify that host before [signing the same revision for the fleet](signed-deployments.md#roll-out-to-all-hosts).
 For manual deployments, [deploy one host](fleet.md#deploy-one-reviewed-host)
 and check it before updating the rest.
 

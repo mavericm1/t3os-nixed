@@ -4,12 +4,27 @@ import argparse
 import subprocess
 import sys
 
+import check_now
 import proposals
 import secret_files
 import signing
 import signing_setup
 import updates
 from github_repo import parse_repository
+
+
+def approve(args):
+    result = signing.approve(args)
+    if result:
+        signer, hosts = result
+        try:
+            check_now.offer(signer, hosts)
+        except (EOFError, KeyboardInterrupt):
+            raise ValueError(
+                "SSH checks interrupted. The approval remains published."
+            ) from None
+        except (ValueError, OSError) as error:
+            raise ValueError(f"The approval remains published. {error}") from None
 
 
 def main():
@@ -100,7 +115,7 @@ def main():
     def operator_command(name, help_text, action):
         command = cmds.add_parser(name, help=help_text, description=help_text)
         command.set_defaults(operator_action=action)
-        if name == "approve":
+        if name in ("approve", "check-now"):
             scope = command.add_mutually_exclusive_group(required=True)
             scope.add_argument("host", nargs="?", help="one enrolled host")
             scope.add_argument(
@@ -148,13 +163,31 @@ def main():
     canary.add_argument(
         "--remove", action="store_true", help="propose removing the test marker"
     )
-    approve = operator_command(
+    approval = operator_command(
         "approve",
-        "review and SSH-sign a merged revision from the trusted workstation",
-        signing.approve,
+        "SSH-sign a merged revision, then optionally ask those hosts to check now",
+        approve,
     )
-    approve.add_argument(
+    approval.add_argument(
         "--preview", action="store_true", help="show changes without signing"
+    )
+    immediate = operator_command(
+        "check-now",
+        "ask one host or the fleet over SSH to check for an approved deployment immediately",
+        check_now.check,
+    )
+    immediate.add_argument(
+        "--target", help="SSH login or alias for one host, overriding the saved target"
+    )
+    immediate.add_argument(
+        "--ask-sudo-password",
+        action="store_true",
+        help="use interactive sudo for hosts without the passwordless check helper",
+    )
+    immediate.add_argument(
+        "--preview",
+        action="store_true",
+        help="list destinations without opening SSH connections",
     )
     args = parser.parse_args()
     if getattr(args, "repo", None) is not None:
@@ -178,7 +211,7 @@ def main():
         proposals.require_operator()
         if not getattr(args, "preview", False) and not sys.stdin.isatty():
             raise ValueError(
-                "Use an interactive terminal for deployment changes. Approval previews support --preview."
+                "Use an interactive terminal for deployment changes. Use --preview with approve or check-now."
             )
         args.operator_action(args)
 

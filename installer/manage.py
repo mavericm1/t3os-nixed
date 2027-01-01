@@ -374,11 +374,38 @@ def host(ui):
         update_t3(ui)
 
 
+def enrolled_hosts(checkout):
+    return [
+        (d.name, "Enrolled host")
+        for d in sorted((checkout / "hosts").iterdir())
+        if d.is_dir() and not d.is_symlink() and profile.HOST.fullmatch(d.name)
+    ]
+
+
+def check_now_menu(ui, checkout):
+    host = ui.choose(
+        "Check for approved updates now",
+        "Use administrator SSH access. You can review the destinations before "
+        "connecting. Automatic hosts may activate live.",
+        [*enrolled_hosts(checkout), ("--all", "All hosts on the remote fleet branch")],
+    )
+    args = []
+    if host != "--all":
+        target = ui.ask(
+            "SSH destination",
+            f"SSH alias or USER@HOST for {host}. Leave blank to use the saved "
+            "destination or the hostname.",
+        ).strip()
+        if target:
+            args = ["--target", target]
+    run(FLEET, "check-now", host, *args, cwd=checkout)
+
+
 def signing_menu(ui, checkout):
     command = ui.choose(
         "SSH deployment approvals",
-        "Use a trusted operator workstation. Only bootstrap contacts the host "
-        "to stage a system. A published approval can trigger a live update.",
+        "Use a trusted workstation. After signing, you can ask the selected "
+        "hosts to check now over SSH. An approval can trigger a live update.",
         [
             ("setup-signing", "Create a signing key and encrypted reader PR"),
             ("bootstrap", "Stage the merged setup PR over SSH once"),
@@ -391,11 +418,7 @@ def signing_menu(ui, checkout):
     if command == "all":
         run(FLEET, "approve", "--all", cwd=checkout)
         return
-    hosts = [
-        (d.name, "Enrolled host")
-        for d in sorted((checkout / "hosts").iterdir())
-        if d.is_dir() and not d.is_symlink() and profile.HOST.fullmatch(d.name)
-    ]
+    hosts = enrolled_hosts(checkout)
     if not hosts:
         raise ValueError("Enroll a machine and update your fleet checkout first.")
     host = ui.choose("Select host", str(checkout), hosts)
@@ -433,6 +456,7 @@ def fleet(ui):
             ("Update", "Preview a distribution update and open a PR"),
             ("Deploy", "Stage a reviewed generation for this host"),
             ("Signing", "Set up, test or authorize SSH deployments"),
+            ("Check now", "Ask one host or the fleet to check for approved updates"),
         ],
     )
     if action == "Create":
@@ -466,6 +490,8 @@ def fleet(ui):
             run(FLEET, "check", cwd=checkout)
         elif action == "Signing":
             signing_menu(ui, checkout)
+        elif action == "Check now":
+            check_now_menu(ui, checkout)
         elif action == "Secrets":
             command = ui.choose(
                 "SOPS",

@@ -23,6 +23,9 @@ Choose **Fleet → Signing** on a trusted workstation to set up a public key
 and a SOPS-encrypted reader for each host. Keep the private key on that
 workstation. After setup, [preview and sign a checked merge](docs/signed-deployments.md#approve-a-merged-change)
 for one host, then extend the same revision to the fleet with `--all`.
+After signing, answer **y** to check those hosts over SSH immediately.
+Updated hosts accept one confirmation without per-host sudo passwords.
+For a later check, use [Fleet → Check now](docs/deployment.md#check-now-from-a-workstation).
 
 ## Pick a starting point
 
@@ -71,6 +74,7 @@ nix shell github:mavericm1/t3os-nixed#portable
 | [Create a private fleet and understand the arguments](docs/fleet.md#what-the-initializer-arguments-mean) | `nix run .#init-fleet -- ../my-fleet https://github.com/example-org/my-fleet github:mavericm1/t3os-nixed` |
 | [Prepare signed deployments](docs/signed-deployments.md) | `nix run .#fleet -- setup-signing atlas --repo example-org/my-fleet` |
 | [Preview an approval](docs/signed-deployments.md#approve-a-merged-change) after setup | `nix run .#fleet -- approve atlas --preview` or `nix run .#fleet -- approve --all --preview` |
+| [Check for approved updates now](docs/deployment.md#check-now-from-a-workstation) | `nix run .#fleet -- check-now atlas` or `nix run .#fleet -- check-now --all` |
 | Build the live USB image | `nix build .#iso --out-link result-iso` |
 | Launch TigerVNC Viewer or Moonlight | `nix run .#vncviewer` or `nix run .#moonlight` |
 | List Linux display adapters and test VA-API encoding | `nix run .#hardware -- --check` |
@@ -84,7 +88,9 @@ Intel macOS are outside this flake's supported platforms. Building the ISO
 requires an x86-64 Linux builder.
 
 New appliance installs give your chosen administrator **UID 1000** and
-password-protected sudo. The separate `agent` account uses **UID 1001** and
+password-protected sudo. Enabling automatic or next-boot deployments
+adds a [narrow exception for update checks](docs/deployment.md#check-now-from-a-workstation).
+The separate `agent` account uses **UID 1001** and
 can run project tools, T3 Code and a shared desktop without sudo. The fleet
 configuration keeps these IDs on rebuilds.
 

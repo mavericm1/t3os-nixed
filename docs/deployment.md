@@ -136,8 +136,66 @@ The last result can still refer to a previous revision.
 sudo cat /var/lib/t3os-deploy/status.json
 ```
 
-To run a check **now**, choose **Host → Deployments → Check** or run
-the following command. It can activate an approved revision immediately.
+### Check now from a workstation
+
+After signing an approval, answer **y** at **Check now over SSH?** to
+contact the same host or fleet. Press Enter to leave checks on the timer.
+The approval is already published either way.
+
+To request a check later, or when using GitHub reviews, choose **Fleet →
+Check now** on a trusted workstation. Select your private checkout and
+one host or the entire fleet. With the current operator tools you can
+also run any of these commands.
+
+```sh
+nix run .#fleet -- check-now atlas
+nix run .#fleet -- check-now atlas --target mira@atlas.local
+nix run .#fleet -- check-now --all --preview
+nix run .#fleet -- check-now --all
+```
+
+The command reads the latest inventory from GitHub using your `gh` login.
+It finds the fleet from your checkout or saved signing setup. You can also
+pass `--repo OWNER/REPO` and `--base BRANCH`. No signing key is required
+to request a check. The separate `t3os-fleet check` command evaluates a
+local checkout.
+
+Review the SSH destinations before connecting. The helper uses the
+destination saved by setup or a successful bootstrap. Otherwise it uses
+the hostname and your SSH configuration.
+Use `--target` for a one-time override on a single host. Verify SSH host
+keys first. The helper requires known keys and disables agent forwarding.
+`--preview` lists destinations without contacting any hosts.
+
+Confirm once on the workstation. Each reachable machine checks its own
+**current branch tip** under its installed approval rules. The helper
+checks the hostname, repository and branch and skips manual hosts and
+inactive timers. It queues `t3os-deploy.service` without waiting for each
+build, so builds can overlap. An existing run continues. An unreachable
+host keeps its normal schedule. The helper tries the rest and reports
+any failed requests at the end.
+
+**No per-host sudo passwords.** In `automatic` and `next-boot` mode,
+only the configured administrator can run `sudo -n /etc/t3os/check-now`.
+This helper accepts no arguments, checks that the timer is active and
+queues only the usual deployment service. Other sudo commands still
+require a password. SSH authentication and signing key passphrases are
+unchanged. Set `t3os.deployment.passwordlessCheck = false;` in the host
+configuration to disable this permission.
+
+**Existing hosts** need to activate the [distribution update](updates.md)
+containing this rule once. You can let their timers pick it up after
+approval. Reboot any host that stages the change for its next boot.
+Before activation or on a host with the permission disabled, the default
+check reports that the helper is unavailable. To use interactive sudo
+for that host, run `nix run .#fleet -- check-now atlas --ask-sudo-password`.
+
+**Queued** means systemd accepted the request. [Check the logs and recorded
+commit](signed-deployments.md#check-the-result) to verify the result.
+`automatic` may activate live. `next-boot` still waits for you to reboot.
+
+On the machine itself, choose **Host → Deployments → Check** or start
+the service directly. This also works when you deliberately stopped the timer.
 
 ```sh
 sudo systemctl start t3os-deploy.service

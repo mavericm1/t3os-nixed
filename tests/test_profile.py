@@ -410,6 +410,26 @@ class Profiles(unittest.TestCase):
                 manage.signing_menu(ui, self.root)
                 run.assert_called_once_with("t3os-fleet", *flags, cwd=self.root)
 
+    def test_fleet_menu_can_request_a_remote_check_without_signing(self):
+        (self.root / "hosts/atlas").mkdir(parents=True)
+        (self.root / "flake.nix").touch()
+        for selection, alias, flags in [
+            ("atlas", "", ["atlas"]),
+            ("atlas", "mira@atlas.local", ["atlas", "--target", "mira@atlas.local"]),
+            ("--all", "", ["--all"]),
+        ]:
+            ui = Mock()
+            ui.choose.side_effect = ["Check now", selection]
+            ui.ask.side_effect = [str(self.root), alias]
+            with (
+                patch.object(manage, "run") as run,
+                patch.object(manage, "review"),
+            ):
+                manage.fleet(ui)
+                run.assert_called_once_with(
+                    "t3os-fleet", "check-now", *flags, cwd=self.root
+                )
+
     def test_signed_preferences_keep_the_installed_signer(self):
         ui = Mock()
         ui.choose.side_effect = ["deployment", "next-boot", "Review"]

@@ -212,7 +212,25 @@ def review_diff(directory, revision, hosts, history, *, full=False):
             display(git(*args, previous, revision.commit))
 
 
+def selected_hosts(directory, commit, args):
+    tracked = signatures.local_git(
+        directory, "ls-tree", "-d", "--name-only", "-z", f"{commit}:hosts"
+    )
+    inventory = sorted(h for h in tracked.decode().split("\0") if h)
+    require(
+        inventory and all(signatures.HOST.fullmatch(h) for h in inventory),
+        "Invalid or empty fleet inventory.",
+    )
+    if args.all:
+        return inventory
+    require(
+        args.host in inventory, "The selected host is not enrolled in this revision."
+    )
+    return [args.host]
+
+
 def approve(args):
+    """Return the verified approval's scope for the optional SSH check."""
     repo, branch = context(args)
     signer = LocalSigner(repo, branch)
     public = signer.public()
@@ -223,19 +241,7 @@ def approve(args):
         revision = source.reviewed(commit)
         directory = root / "review"
         source.checkout(revision, directory, history=True)
-        tracked = signatures.local_git(
-            directory, "ls-tree", "-d", "--name-only", "-z", f"{commit}:hosts"
-        )
-        inventory = sorted(h for h in tracked.decode().split("\0") if h)
-        require(
-            inventory and all(signatures.HOST.fullmatch(h) for h in inventory),
-            "Invalid or empty fleet inventory.",
-        )
-        hosts = inventory if args.all else [args.host]
-        require(
-            set(hosts) <= set(inventory),
-            "The selected host is not enrolled in this revision.",
-        )
+        hosts = selected_hosts(directory, commit, args)
         name = signatures.tag_name(commit, args.host)
         ref = f"refs/tags/{name}"
         print(
@@ -247,7 +253,7 @@ def approve(args):
             source.keys, source.host = [public], hosts[0]
             proof = signatures.read(source, revision, (name, existing.split()[0]))
             print(f"Approval already published: {proof.tag}")
-            return
+            return None if args.preview else (signer, hosts)
         history = signer.history()
         review_diff(directory, revision, hosts, history, full=args.preview)
         if args.preview:
@@ -276,6 +282,5 @@ def approve(args):
             "push", "--no-follow-tags", source.url, f"{ref}:{ref}", cwd=directory
         )
         signer.save(hosts, commit=commit, tag=name, issued=issued)
-        print(
-            f"Published {name}. Hosts check on their deployment timers. No reboot requested."
-        )
+        print(f"Published {name}. No reboot requested.")
+        return signer, hosts

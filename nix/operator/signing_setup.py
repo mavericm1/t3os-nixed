@@ -104,12 +104,14 @@ def host_config(host):
 
 
 def destination(target, admin, host):
-    value = target or admin + "@" + host
+    if target is None:
+        target = f"{admin}@{host}" if admin else host
     require(
-        re.fullmatch(r"(?:[a-z_][a-z0-9_-]*@)?[a-zA-Z0-9][a-zA-Z0-9._-]*", value),
+        isinstance(target, str)
+        and re.fullmatch(r"(?:[a-z_][a-z0-9_-]*@)?[a-zA-Z0-9][a-zA-Z0-9._-]*", target),
         "Use an SSH host alias or USER@HOST for --target.",
     )
-    return value
+    return target
 
 
 def verify_machine(target, host, recipient, *, bootstrap=False):
@@ -475,7 +477,13 @@ def bootstrap(args):
             cwd=checkout,
             env=env,
         )
-        signer.save([host], commit=revision.commit, setupHead=None, setupTree=None)
+        signer.save(
+            [host],
+            commit=revision.commit,
+            setupHead=None,
+            setupTree=None,
+            target=target,
+        )
         print(
             f"Staged. Reboot {host} when ready, then check systemctl status t3os-deploy.timer."
         )

@@ -8,6 +8,14 @@ let
   cfg = config.t3os.deployment;
   fleet = config.t3os.fleet;
   enabled = cfg.mode != "manual";
+  allowCheck = enabled && cfg.passwordlessCheck && config.security.sudo.enable;
+  systemctl = "${config.systemd.package}/bin/systemctl";
+  checkNow = pkgs.writeShellScript "t3os-check-now" ''
+    # A paused timer must stay paused even when called outside the fleet CLI.
+    [ "$#" -eq 0 ] || exit 1
+    ${systemctl} is-active --quiet t3os-deploy.timer || exit 20
+    exec ${systemctl} start --no-block t3os-deploy.service
+  '';
   state = "t3os-deploy";
   # Compare stable configuration values, not per-generation /etc paths.
   rebootSettings = {
@@ -107,6 +115,11 @@ in
       default = "15min";
       description = "Time between checks for reviewed fleet changes, plus a random delay.";
     };
+    passwordlessCheck = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Let the administrator queue a deployment check without a sudo password while the deployment timer is active.";
+    };
     extraHealthUnits = lib.mkOption {
       type = lib.types.listOf (
         lib.types.strMatching "[a-zA-Z0-9][a-zA-Z0-9@_:+.-]*[.](service|socket|target|mount)"
@@ -140,6 +153,22 @@ in
       }
     ];
     environment.etc."t3os/deployment.json".text = builtins.toJSON policy;
+    environment.etc."t3os/check-now" = lib.mkIf allowCheck { source = checkNow; };
+    security.sudo.extraRules = lib.mkIf allowCheck [
+      {
+        users = [ config.t3os.adminUser ];
+        runAs = "root";
+        commands = [
+          {
+            command = ''/etc/t3os/check-now ""'';
+            options = [
+              "NOPASSWD"
+              "NOSETENV"
+            ];
+          }
+        ];
+      }
+    ];
     systemd.timers.t3os-deploy = lib.mkIf enabled {
       wantedBy = [ "timers.target" ];
       timerConfig = {

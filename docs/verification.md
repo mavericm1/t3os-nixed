@@ -43,12 +43,17 @@ nix run .#test-iso -- --stream
   [Signing tests](../tests/test_signing.py) generate temporary Ed25519 keys,
   sign real Git tags, verify single-host and fleet scopes, check the setup
   receipt and reject wrong signers, changed history, expiry and replay.
+  Simulated SSH destinations cover immediate checks after signing, previews,
+  manual hosts, mismatched policies and partial fleet failures.
   The [UEFI deployment VM](../tests/deployment.nix) uses a local Git remote,
   simulated GitHub metadata and prebuilt test generations. It waits for a
   valid SSH signature, activates through the real systemd timer, rolls back
-  when a required unit is missing,
-  checks that a failed commit stays blocked and reboots into a staged
-  kernel argument change. It requires KVM on x86-64 Linux.
+  when a required unit is missing and checks that a failed commit stays
+  blocked. The VM exercises `check-now` over loopback SSH, verifies that
+  a paused timer stays paused, queues a signed kernel change without
+  a sudo password and reboots into the staged system. It also checks
+  that the agent, extra arguments and other administrator commands get
+  no passwordless access. It requires KVM on x86-64 Linux.
 * [USB acceptance tests](../tests/usb.py) require x86-64 Linux with access
   to `/dev/kvm`. Allow 8 GiB guest RAM, about 15 GiB temporary space and
   space for Nix store paths. The test boots an OVMF guest with the read-only

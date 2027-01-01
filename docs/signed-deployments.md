@@ -32,7 +32,10 @@ sequenceDiagram
     O->>G: Review the diff and merge
     O->>G: Preview the remote tip
     O->>G: Publish an SSH-signed Git tag<br/>for one host or the fleet
-    H->>G: Poll for approval on the timer
+    opt Check now over SSH
+        O->>H: Request an immediate deployment check
+    end
+    H->>G: Check for approval now or on the timer
     G-->>H: Tag and matching revision
     Note over H: Verify, build<br/>and recheck
     Note over G,H: Try live if safe in automatic mode.<br/>Otherwise stage until you reboot.
@@ -189,8 +192,8 @@ nix run .#fleet -- approve atlas --preview
 
 Check the repository, branch, PR, **full merge commit** and target host.
 The command reads the current remote branch tip, even if your local
-checkout is behind. If the tag already exists, it verifies and reports
-that approval and stops. Otherwise it shows the diff since this workstation's
+checkout is behind. If the tag already exists, the preview verifies and
+reports that approval. Otherwise it shows the diff since this workstation's
 last approval for that host, including intervening merges. On first use,
 review the whole fleet. Inspect any changed inputs as well as the diff.
 A preview signs and publishes nothing.
@@ -207,6 +210,14 @@ In an interactive terminal, type the displayed phrase (`approve`, a space
 and the first eight characters of the merge commit), then unlock your SSH key.
 The helper rechecks the branch and CI before pushing one signed Git tag.
 It never force-updates a tag.
+
+**Check now over SSH?** After publication, review the destinations and
+answer **y** to ask Atlas to check immediately. Press Enter to wait for
+the normal timer. The same choice appears after `approve --all` and when
+the helper verifies an existing approval. A preview never opens an SSH
+connection to a host. Skipping the check or losing connectivity leaves
+the approval in place. On [updated hosts](deployment.md#check-now-from-a-workstation)
+one confirmation covers the selected hosts without per-host sudo prompts.
 
 ### Roll out to all hosts
 
@@ -290,12 +301,15 @@ trial, `verified` after a staged boot or `unchanged` for the same system
 output. Verify the actual behavior before rolling out further. For a
 rollback, follow [health checks and recovery](deployment.md#health-checks-and-recovery).
 
-**Optional immediate check.** Use **Host → Deployments → Check** on
-the host or start the service over SSH. This runs the normal approval
-checks immediately and can activate a signed change.
+**Missed the prompt or had a host offline?** Use [Fleet → Check now](deployment.md#check-now-from-a-workstation)
+or run `nix run .#fleet -- check-now atlas` on the workstation. Use
+`--all` in place of `atlas` to ask the entire current inventory. The host
+still checks the latest branch tip and its approval. You can also choose
+**Host → Deployments → Check** locally or queue the check directly
+over SSH with the timer active.
 
 ```sh
-ssh -t ADMIN@atlas sudo systemctl start t3os-deploy.service
+ssh ADMIN@atlas sudo -n /etc/t3os/check-now
 ```
 
 ## What is trusted

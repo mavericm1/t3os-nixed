@@ -2,7 +2,9 @@
 # Supply prebuilt VM generations instead of contacting a live GitHub fleet.
 { pkgs }:
 let
-  driver = "${pkgs.python3}/bin/python3 -Esu ${./deployment_vm.py} ${../nix/deployment}";
+  python = pkgs.python3.withPackages (p: [ p.pexpect ]);
+  source = import ../nix/source.nix pkgs.lib;
+  driver = "${python}/bin/python3 -Esu ${./deployment_vm.py} ${source}/nix/deployment";
 in
 pkgs.testers.runNixOSTest {
   name = "t3os-reviewed-deployment";
@@ -42,6 +44,16 @@ pkgs.testers.runNixOSTest {
       boot.loader.efi.canTouchEfiVariables = true;
       boot.loader.timeout = 1;
       services.openssh.enable = true;
+      users.users.mira = {
+        isNormalUser = true;
+        extraGroups = [ "wheel" ];
+      };
+      users.users.agent.isNormalUser = true;
+      users.users.other = {
+        isNormalUser = true;
+        extraGroups = [ "wheel" ];
+      };
+      security.sudo.wheelNeedsPassword = true;
       t3os.deployment = {
         mode = "automatic";
         approval = "ssh";
@@ -64,6 +76,7 @@ pkgs.testers.runNixOSTest {
         staged.configuration = {
           boot.kernelParams = [ "t3ostest=staged" ];
           environment.etc."activated".text = "staged";
+          t3os.deployment.passwordlessCheck = false;
         };
       };
     };
@@ -79,14 +92,30 @@ pkgs.testers.runNixOSTest {
 
     driver = "${driver}"
     machine.succeed(f"{driver} prepare")
+    machine.succeed("install -d -m700 /root/.ssh && ssh-keygen -q -t ed25519 -N \"\" -f /root/.ssh/id_ed25519")
+    machine.succeed("install -d -m700 -o mira /home/mira/.ssh && install -m600 -o mira /root/.ssh/id_ed25519.pub /home/mira/.ssh/authorized_keys")
+    machine.succeed("echo 127.0.0.1 $(cat /etc/ssh/ssh_host_ed25519_key.pub) > /root/.ssh/known_hosts")
 
     def candidate(variant: str) -> str:
         path = machine.succeed(f"readlink -e {original}/specialisation/{variant}").strip()
         machine.succeed(f"{driver} commit {path}")
         return path
 
+    with subtest("Only the administrator can queue a check and a paused timer stays paused"):
+        check = "sudo -n /etc/t3os/check-now"
+        machine.succeed("test -x /etc/t3os/check-now")
+        assert machine.execute(f"runuser -u mira -- {check}")[0] == 20
+        assert machine.execute(f"runuser -u mira -- {check} extra")[0] == 1
+        assert machine.execute(f"runuser -u agent -- {check}")[0] == 1
+        assert machine.execute(f"runuser -u other -- {check}")[0] == 1
+        machine.fail("runuser -u mira -- sudo -n systemctl start --no-block t3os-deploy.service")
+        machine.fail("runuser -u mira -- sudo -n true")
+        machine.succeed(f"test ! -e {state}/status.json")
+
     with subtest("A merged PR on an unprotected branch waits for a signature"):
         good = candidate("good")
+        machine.succeed(f"{driver} trigger paused")
+        machine.fail("systemctl is-active t3os-deploy.timer")
         machine.succeed("systemctl start t3os-deploy")
         machine.succeed("journalctl -u t3os-deploy | grep 'Waiting for an SSH approval'")
         machine.succeed(f"test $(readlink -e /run/current-system) = {original}")
@@ -96,7 +125,6 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"{driver} sign")
         machine.succeed("systemctl start t3os-deploy.timer")
         machine.wait_until_succeeds(f"grep -q active {state}/status.json", timeout=90)
-        machine.succeed("systemctl stop t3os-deploy.timer")
         machine.succeed(f"grep -q t3os/approvals {state}/last-signed.json")
         machine.succeed("grep -Fx good /etc/activated")
         machine.succeed(f"test $(readlink -e /run/current-system) = {good}")
@@ -113,18 +141,22 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl start t3os-deploy")
         machine.succeed(f"grep -q rolled-back {state}/status.json")
 
-    with subtest("A kernel change waits for a reboot and passes the boot verifier"):
+    with subtest("An immediate SSH check stages a kernel change before the next timer"):
         staged = candidate("staged")
         machine.succeed(f"{driver} sign")
-        machine.succeed("systemctl start t3os-deploy")
+        machine.succeed(f"{driver} trigger now")
+        machine.wait_until_succeeds(f"grep -q staged {state}/pending.json", timeout=60)
+        machine.succeed("systemctl is-active t3os-deploy.timer")
         machine.succeed(f"test $(readlink -e /run/current-system) = {good}")
         machine.succeed(f"test $(readlink -e {profile}) = {staged}")
-        machine.succeed(f"grep -q staged {state}/pending.json")
+
+    with subtest("A kernel change waits for a reboot and passes the boot verifier"):
         machine.shutdown()
         machine.start()
         machine.wait_for_unit("multi-user.target")
         machine.succeed("grep -q t3ostest=staged /proc/cmdline")
         machine.succeed("grep -Fx staged /etc/activated")
+        machine.succeed("test ! -e /etc/t3os/check-now")
         machine.succeed(f"grep -q verified {state}/status.json && test ! -e {state}/pending.json")
   '';
 }

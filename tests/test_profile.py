@@ -80,7 +80,7 @@ class Profiles(unittest.TestCase):
             keys[0],
             str(self.root / "from file.pub"),
         ]
-        ui.confirm.side_effect = [True, False, True, False, False, True]
+        ui.confirm.side_effect = [True, False, True, False, False, False, True]
         with (
             patch.object(manage.customize, "personalize") as build,
             patch.object(manage, "review"),
@@ -94,6 +94,81 @@ class Profiles(unittest.TestCase):
         )
         self.assertEqual(ui.notice.call_count, 3)
         self.assertNotIn("PRIVATE KEY", str(ui.notice.call_args_list))
+        self.assertNotIn("wifi", data)
+
+    def test_customize_menu_can_include_wifi_without_a_fleet(self):
+        password = secrets.token_hex(12)
+        ui = Mock()
+        ui.ask.side_effect = [
+            "base.iso",
+            str(self.root / "private.iso"),
+            "",
+            "",
+            "",
+            "",
+            "Workshop 5G",
+            password,
+            "oops",
+            password,
+            password,
+        ]
+        ui.choose.side_effect = ["Customize", "Personal"]
+        ui.confirm.side_effect = [False, False, True, True, True]
+        with (
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(customize, "personalize") as build,
+            patch.object(manage, "review"),
+        ):
+            manage.media(ui)
+        data = build.call_args.args[0]
+        self.assertEqual(
+            data["wifi"], {"ssid": "Workshop 5G", "password": password, "hidden": True}
+        )
+        self.assertNotIn("repository", data)
+        self.assertTrue(all(c.kwargs["secret"] for c in ui.ask.call_args_list[-4:]))
+        self.assertIn("Workshop 5G", ui.confirm.call_args.args[1])
+        self.assertNotIn(password, str(ui.mock_calls))
+
+    def test_custom_iso_cli_prompts_for_wifi_separately_from_github(self):
+        password = secrets.token_hex(10)
+        network = "Café: wireless"
+        for extra, expected in ((["--wifi-hidden"], password), (["--wifi-open"], None)):
+            with (
+                patch.object(
+                    sys, "argv", ["t3os-custom-iso", "--wifi", network, *extra]
+                ),
+                patch.object(sys.stdin, "isatty", return_value=True),
+                patch("getpass.getpass", side_effect=[password, password]) as prompt,
+                patch.object(customize, "personalize") as build,
+            ):
+                customize.main()
+            self.assertEqual(prompt.call_count, 2 if expected else 0)
+            self.assertEqual(
+                build.call_args.args[0]["wifi"],
+                {
+                    "ssid": network,
+                    "password": expected,
+                    "hidden": "--wifi-hidden" in extra,
+                },
+            )
+
+    def test_custom_iso_refuses_wifi_flags_before_requesting_any_password(self):
+        for args in (
+            ["--wifi-hidden"],
+            ["--wifi-open"],
+            ["--wifi", "new", "--profile-from", "old.iso"],
+        ):
+            with (
+                patch.object(sys, "argv", ["t3os-custom-iso", *args]),
+                patch.object(sys, "stderr", StringIO()),
+                patch(
+                    "getpass.getpass",
+                    side_effect=AssertionError("Unexpected password prompt"),
+                ),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                customize.main()
+            self.assertEqual(stopped.exception.code, 2)
 
     def share(self, action, *, active=True, interfaces=("tailscale0",), confirm=True):
         settings = {
@@ -275,6 +350,55 @@ class Profiles(unittest.TestCase):
         for value in self.tokens.values():
             self.assertNotIn(value, repr(command.call_args.args) + log.getvalue())
         self.assertFalse(dest.exists())
+
+    def test_wifi_alone_requires_an_encrypted_profile_and_stays_off_the_command_line(
+        self,
+    ):
+        password = secrets.token_hex(18)
+        network = {"ssid": "Studio: 5 GHz", "password": password, "hidden": False}
+        data = profile.DEFAULT | {"wifi": network}
+        dest = self.root / profile.PROFILE
+        with self.assertRaisesRegex(ValueError, "encrypted"):
+            profile.validate(data, encrypted=False)
+        with self.assertRaises(ValueError):
+            customize.reuse_profile(json.dumps(data).encode(), dest)
+        with (
+            patch.object(subprocess, "run") as command,
+            redirect_stdout(StringIO()) as log,
+        ):
+            profile.save(data, dest)
+        self.assertEqual(json.loads(command.call_args.kwargs["input"]), data)
+        self.assertIn("--passphrase", command.call_args.args[0])
+        self.assertNotIn(password, repr(command.call_args.args) + log.getvalue())
+        self.assertFalse(dest.exists())
+
+    def test_wifi_profile_only_accepts_a_network_name_and_valid_personal_settings(self):
+        network = {
+            "ssid": "Café: 5 GHz",
+            "password": "  spaces & symbols! ",
+            "hidden": True,
+        }
+        for password in (network["password"], None, "f" * 64):
+            profile.validate(
+                self.data | {"wifi": network | {"password": password}}, encrypted=True
+            )
+        for invalid in (
+            "not an object",
+            {"ssid": "Missing fields"},
+            network | {"ssid": ""},
+            network | {"ssid": "é" * 17},
+            network | {"ssid": "one\ntwo"},
+            network | {"password": ""},
+            network | {"password": "short"},
+            network | {"password": "z" * 64},
+            network | {"password": "line one\nline two"},
+            network | {"hidden": 1},
+            network | {"command": "ignored"},
+            network | {"keep": True},
+        ):
+            with self.assertRaises(ValueError) as error:
+                profile.validate(self.data | {"wifi": invalid}, encrypted=True)
+            self.assertNotIn(network["password"], str(error.exception))
 
     def test_github_data_is_bound_to_the_installer_repository(self):
         for repo, confirm, permitted in [

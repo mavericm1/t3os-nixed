@@ -11,6 +11,7 @@ from pathlib import Path
 
 import github_access
 import install_profile as profile
+import wifi
 from ui import UI, Cancelled
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -36,7 +37,9 @@ def build(link):
 def extract_profile(iso, destination):
     if not iso.is_file():
         raise ValueError("Choose a regular ISO file.")
-    subprocess.run(
+    # The previous live installer can join Wi-Fi but rejects a Wi-Fi preset.
+    # Check the base ISO itself before asking for a USB passphrase.
+    result = subprocess.run(
         [
             "xorriso",
             "-abort_on",
@@ -48,11 +51,21 @@ def extract_profile(iso, destination):
             "-extract_single",
             "/" + profile.PROFILE,
             destination,
+            "-find",
+            "/",
+            "-maxdepth",
+            "1",
+            "-name",
+            "t3os-wifi-presets",
+            "-exec",
+            "echo",
+            "--",
             "-end",
         ],
+        stdout=subprocess.PIPE,
         check=True,
     )
-    return profile.read_payload(destination)
+    return profile.read_payload(destination), bool(result.stdout.strip())
 
 
 def reuse_profile(raw, destination):
@@ -72,7 +85,7 @@ def personalize(data, output, iso=None, *, profile_from=None):
         raise FileExistsError(f"Choose a new file. {output} already exists.")
     if output.suffix.lower() != ".iso":
         raise ValueError("Choose an output file ending in .iso.")
-    profile.validate(data, encrypted="github" in data)
+    profile.validate(data, encrypted=profile.requires_encryption(data))
     if profile_from and data != profile.DEFAULT:
         raise ValueError("Refresh keeps the original profile. Omit new settings.")
     if not profile_from and data == profile.DEFAULT:
@@ -82,18 +95,31 @@ def personalize(data, output, iso=None, *, profile_from=None):
         base = iso.resolve(strict=True) if iso else build(work / "base")
         payload = work / "profile"
         result = work / "output.iso"
-        raw = extract_profile(base, work / "original")
+        raw, supports_wifi = extract_profile(base, work / "original")
+        if "wifi" in data and not supports_wifi:
+            raise ValueError(
+                "This base ISO does not support Wi-Fi presets. Use an updated generic ISO "
+                "or leave the base blank to build one."
+            )
         try:
             original = json.loads(raw)
         except ValueError:
             original = None
         if original != profile.DEFAULT:
             raise ValueError("Start with a generic T3OS Nixed image.")
+        warn_downgrade = False
         if profile_from:
-            reuse_profile(
-                extract_profile(profile_from.resolve(strict=True), work / "previous"),
-                payload,
+            previous, previous_supports_wifi = extract_profile(
+                profile_from.resolve(strict=True), work / "previous"
             )
+            # A sealed profile may contain only GitHub credentials. Warn on
+            # downgrade without decrypting it or blocking that use case.
+            warn_downgrade = (
+                previous_supports_wifi
+                and not supports_wifi
+                and previous.startswith(profile.AGE_HEADER)
+            )
+            reuse_profile(previous, payload)
         else:
             profile.save(data, payload)
         subprocess.run(
@@ -124,6 +150,12 @@ def personalize(data, output, iso=None, *, profile_from=None):
         # A concurrent build must never replace this user's existing output.
         os.link(result, output)
     print(f"Private ISO ready at {output.resolve()}\nSHA-256 {digest}")
+    if warn_downgrade:
+        print(
+            "Warning: this older base cannot read Wi-Fi presets. If your encrypted "
+            "profile includes Wi-Fi, refresh with a newer base before installing.",
+            file=sys.stderr,
+        )
     return digest
 
 
@@ -154,6 +186,17 @@ def main():
             action=argparse.BooleanOptionalAction,
             help="suggest this choice at installation",
         )
+    parser.add_argument(
+        "--wifi",
+        metavar="SSID",
+        help="preset a Wi-Fi network and prompt privately for its WPA2/WPA3 Personal password",
+    )
+    parser.add_argument(
+        "--wifi-hidden", action="store_true", help="the --wifi network hides its name"
+    )
+    parser.add_argument(
+        "--wifi-open", action="store_true", help="the --wifi network has no password"
+    )
     auth = parser.add_mutually_exclusive_group()
     auth.add_argument(
         "--github",
@@ -166,6 +209,12 @@ def main():
         help="prompt for separate enrollment and agent tokens",
     )
     args = parser.parse_args()
+    if args.wifi is None and (args.wifi_open or args.wifi_hidden):
+        parser.error("--wifi-open and --wifi-hidden require --wifi SSID")
+    if args.wifi is not None:
+        if args.profile_from:
+            parser.error("--profile-from keeps the original Wi-Fi settings")
+        wifi.check_ssid(args.wifi)
     data = dict(profile.DEFAULT)
     for k in ("username", "hostname", "tailscale", "encrypt"):
         if getattr(args, k) is not None:
@@ -183,6 +232,14 @@ def main():
         data["github"] = github_access.prompt_tokens(
             UI("GitHub", console=True), separate=args.separate_github
         )
+    if args.wifi is not None:
+        data["wifi"] = {
+            "ssid": args.wifi,
+            "hidden": args.wifi_hidden,
+            "password": None
+            if args.wifi_open
+            else wifi.prompt_password(UI("Wi-Fi", console=True)),
+        }
     personalize(data, args.output, args.iso, profile_from=args.profile_from)
 
 

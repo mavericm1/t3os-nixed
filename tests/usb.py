@@ -76,7 +76,7 @@ def boot(firmware, *devices, scsi=False):
         child.close(force=True)
 
 
-def private_image(iso, username, tailscale, unlock):
+def private_image(iso, username, tailscale, unlock, wifi):
     child = pexpect.spawn(
         "t3os-custom-iso",
         [
@@ -91,6 +91,7 @@ def private_image(iso, username, tailscale, unlock):
             "--ssh-key",
             Path("testkey.pub").read_text().strip(),
             "--github",
+            *(["--wifi", "Test:T3 Wi-Fi"] if wifi else []),
             "--encrypt",
             "--tailscale" if tailscale else "--no-tailscale",
         ],
@@ -100,7 +101,15 @@ def private_image(iso, username, tailscale, unlock):
     try:
         child.expect_exact("GitHub token for enrollment and agents:")
         child.sendline(secrets.token_hex(22))  # Synthetic, never sent to GitHub.
+        if wifi:
+            child.expect_exact("Wi-Fi password:")
+            child.sendline(wifi)
+            child.expect_exact("Confirm Wi-Fi password:")
+            assert wifi not in child.before
+            child.sendline(wifi)
         child.expect_exact("Enter passphrase")
+        if wifi:
+            assert wifi not in child.before
         child.sendline(unlock)
         child.expect_exact("Confirm passphrase")
         child.sendline(unlock)
@@ -113,7 +122,57 @@ def private_image(iso, username, tailscale, unlock):
     return Path("t3os-nixed-private.iso").resolve(strict=True)
 
 
-def guided_setup(console, unlock, passphrase, target, *, cancel=False):
+def access_point(secret, *, dhcp):
+    # Two simulated radios, with no access to the host's network or hardware.
+    # The simulated router and client run in the same isolated VM. Permit
+    # DHCP requests to NetworkManager's hotspot for a fresh client profile.
+    allow_dhcp = "nixos-firewall-tool open udp 67 && " if dhcp else ""
+    return allow_dhcp + (
+        "modprobe mac80211_hwsim radios=2 && udevadm settle && "
+        "timeout 15 bash -c 'until nmcli -g GENERAL.STATE dev show wlan0 | "
+        'grep -q "^30 "; do sleep 0.2; done\' && '
+        "nmcli --wait 15 device wifi hotspot ifname wlan0 con-name laboratory "
+        f"ssid 'Test:T3 Wi-Fi' password {shlex.quote(secret)}"
+    )
+
+
+def prepare_wifi(console, secret, *, preset):
+    # Use a static address so the synthetic access point needs no DHCP traffic.
+    # Leave the client password unset for the real NetworkManager picker.
+    client = (
+        " && sudo nmcli con add type wifi ifname wlan1 con-name 'Lab client' "
+        "ssid 'Test:T3 Wi-Fi' wifi-sec.key-mgmt wpa-psk ipv4.method manual "
+        "ipv4.addresses 10.42.0.8/24 ipv6.method disabled connection.autoconnect no "
+    )
+    console.expect_exact("]$")
+    console.sendline(
+        "stty rows 24 cols 80; export TERM=xterm-256color; sudo bash -c "
+        + shlex.quote(access_point(secret, dhcp=preset))
+        + ("" if preset else client)
+        + " && sudo nmcli -e no -g SSID dev wifi list ifname wlan1 --rescan yes "
+        "| grep -qF 'Test:T3 Wi-Fi' && echo wifi-\"ready\""
+    )
+    if console.expect_exact(["wifi-ready", "]$"], timeout=45):
+        raise RuntimeError("The virtual access point did not start")
+
+
+def select_wifi(console, secret):
+    if console.expect_exact(["Set up Wi-Fi", "Planned partitions", "Disk passphrase"]):
+        raise RuntimeError("Installer skipped the Wi-Fi picker")
+    console.send("y\r")
+    console.expect_exact("Lab client")
+    console.send("\x1b[B\r")
+    console.expect_exact("Show password")
+    console.send(secret + "\r")
+    console.expect_exact("* Lab client", timeout=45)
+    assert secret not in console.before
+    console.send("\x1b")
+    console.expect_exact('Keep Wi-Fi "Test:T3 Wi-Fi" after reboot?')
+    console.send("y\r")
+    print("Connected through the Wi-Fi picker and opted in to saving", flush=True)
+
+
+def guided_setup(console, unlock, passphrase, target, *, cancel=False, wifi=None):
     """Exercise the full-screen installer at a conventional serial terminal size."""
     console.expect_exact("]$")
     console.sendline("stty rows 24 cols 80; TERM=xterm-256color sudo t3os-install")
@@ -138,6 +197,24 @@ def guided_setup(console, unlock, passphrase, target, *, cancel=False):
         ):
             raise RuntimeError(f"Full-screen installer stopped before {prompt}")
         console.send(answer)
+        if prompt == "Encrypt the system" and wifi:
+            console.expect_exact('Connect to Wi-Fi "Test:T3 Wi-Fi"')
+            console.send("y")
+            if console.expect_exact(
+                [
+                    'Keep Wi-Fi "Test:T3 Wi-Fi" after reboot?',
+                    "Wi-Fi connection failed",
+                    "Wi-Fi settings not saved",
+                ],
+                timeout=60,
+            ):
+                raise RuntimeError("The encrypted Wi-Fi preset could not connect")
+            assert wifi not in console.before
+            console.send("y")
+            print(
+                "Connected using the encrypted Wi-Fi preset without retyping the password",
+                flush=True,
+            )
     print("Encrypted install profile and full-screen review passed", flush=True)
 
 
@@ -164,7 +241,9 @@ def prepare_used_disk(console):
     )
 
 
-def install(iso, firmware, username, password, tailscale, unlock, passphrase, scsi):
+def install(
+    iso, firmware, username, password, tailscale, unlock, passphrase, scsi, wifi
+):
     public = Path("testkey.pub").read_text().strip()
     target = "/dev/sda" if scsi else "/dev/vda"
     live = (
@@ -199,9 +278,11 @@ def install(iso, firmware, username, password, tailscale, unlock, passphrase, sc
             console.expect_exact("]$")
             console.sendline("sudo t3os-install --console")
 
-        def setup(*, cancel=False):
+        def setup(*, cancel=False, network=None):
             if unlock:
-                return guided_setup(console, unlock, passphrase, target, cancel=cancel)
+                return guided_setup(
+                    console, unlock, passphrase, target, cancel=cancel, wifi=network
+                )
             shell()
             console.expect_exact("Type the full device path")
             console.sendline(target)
@@ -221,6 +302,8 @@ def install(iso, firmware, username, password, tailscale, unlock, passphrase, sc
             console.sendline("y" if tailscale else "n")
             console.expect_exact("Encrypt the system")
             console.sendline("n")
+            if network:
+                select_wifi(console, network)
             console.expect_exact("Planned partitions")
             console.expect_exact(f"SSH as {username} (sudo with password) and agent")
             console.expect_exact(f"Type 'ERASE {target}' to proceed:")
@@ -253,7 +336,9 @@ def install(iso, firmware, username, password, tailscale, unlock, passphrase, sc
         console.sendline(probe + ' && echo disk-"unchanged"')
         console.expect_exact("disk-unchanged")
         print("Live media refused and cancellation preserved the disk", flush=True)
-        setup()
+        if wifi:
+            prepare_wifi(console, wifi, preset=bool(unlock))
+        setup(network=wifi)
         console.expect_exact("Installing NixOS from USB", timeout=300)
         result = console.expect(
             ["New password:", "Installation stopped.", "Traceback"], timeout=900
@@ -362,7 +447,7 @@ def guest_agent_ping():
 
 
 def verify(
-    firmware, fingerprint, username, password, tailscale, passphrase, stream, scsi
+    firmware, fingerprint, username, password, tailscale, passphrase, stream, scsi, wifi
 ):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -456,7 +541,7 @@ def verify(
                 test ! -w "/etc/t3os/enrollment/$f"
             done
             if t3os-fleet enroll --prepare 2>/dev/null; then exit 1; fi
-            for action in setup-signing bootstrap rotate-reader canary approve; do
+            for action in setup-signing bootstrap rotate-reader canary approve check-now; do
                 if error=$(t3os-fleet "$action" atlas --repo example/fleet 2>&1); then exit 1; fi
                 echo "$error" | grep -q 'Operator action'
             done
@@ -499,6 +584,28 @@ def verify(
         """,
             input=password + "\n",
         )
+        if wifi:
+            profile = "/etc/NetworkManager/system-connections/t3os-wifi.nmconnection"
+            expected_name = "Test:T3 Wi-Fi" if passphrase else "Lab client"
+            ssh("agent", f"test ! -r {profile}")
+            verify_wifi = f"""
+                set -eu
+                test "$(stat -c %U:%a {profile})" = root:600
+                if nmcli -g NAME con show | grep -Fxq laboratory; then exit 1; fi
+                if grep -rFq -- {shlex.quote(wifi)} /etc/nixos/hosts /etc/t3os/enrollment; then exit 1; fi
+                {access_point(wifi, dhcp=bool(passphrase))}
+                timeout 60 bash -c 'until nmcli -g GENERAL.STATE dev show wlan1 | grep -q "^100 "; do sleep 1; done'
+                test "$(nmcli -e no -g GENERAL.CONNECTION dev show wlan1)" = "{expected_name}"
+            """
+            ssh(
+                username,
+                "sudo -S -k -p '' bash -c " + shlex.quote(verify_wifi),
+                input=password + "\n",
+            )
+            print(
+                "Only the chosen Wi-Fi profile survived and reconnected automatically",
+                flush=True,
+            )
         # Re-create the fleet that would result from the agent's four-file
         # proposal. This exercises real generated UUIDs without contacting GitHub.
         ssh(
@@ -740,6 +847,9 @@ def main():
         help="create a private ISO and use the full-screen LUKS2 and GitHub setup",
     )
     parser.add_argument(
+        "--wifi", action="store_true", help="join and save a simulated Wi-Fi network"
+    )
+    parser.add_argument(
         "--stream",
         action="store_true",
         help="exercise VNC and Moonlight together, including network scope, input, reconnects, video and audio",
@@ -768,10 +878,13 @@ def main():
         )
         username = "dev-user" if args.tailscale else "mira"
         password = secrets.token_hex(18)
+        wifi = secrets.token_hex(12) if args.wifi else None
         unlock = secrets.token_hex(16) if args.personalized else None
         passphrase = secrets.token_hex(10) if args.personalized else None
         if args.personalized:
-            iso = private_image(iso, username, args.tailscale, unlock)
+            if wifi:
+                wifi = f" T3:{wifi}! "
+            iso = private_image(iso, username, args.tailscale, unlock, wifi)
         fingerprint = install(
             iso,
             firmware,
@@ -781,6 +894,7 @@ def main():
             unlock,
             passphrase,
             args.scsi,
+            wifi,
         )
         verify(
             firmware,
@@ -791,6 +905,7 @@ def main():
             passphrase,
             args.stream,
             args.scsi,
+            wifi,
         )
 
 

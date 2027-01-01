@@ -97,9 +97,9 @@ missing transport value.
 1. Boot the USB in UEFI mode. The NixOS live shell offers `t3os doctor` and
    `t3os guide`. SSH is off on the live media. The live shell's installer
    privileges are temporary.
-2. Optionally connect Ethernet or use `nmtui` in the live environment for
-   Tailscale login. The OS and tool profile install offline. Live Wi-Fi
-   credentials are not copied. Configure Wi-Fi again on the installed host.
+2. Optionally connect Ethernet. The installer offers
+   [Wi-Fi setup](#wi-fi-during-installation) on machines with a wireless
+   adapter. The OS and tool profile install offline.
 3. Run `sudo t3os-install` at the live console. Select the target disk by path,
    model, capacity and serial. For line prompts use `sudo t3os-install --console`
    and type the **whole** device path. A protected USB asks for its own passphrase.
@@ -116,13 +116,14 @@ missing transport value.
    the connection or disconnect it. The installer offers an interactive
    login after installing the system.
 6. Choose whether to encrypt the system, home and T3 data with LUKS2.
+   If prompted, set up Wi-Fi and decide whether to keep the connection.
    The installer scans [graphics and VM hardware](hardware.md). In a VM
    it may offer Xe for a compatible Intel GPU. Leave the default **No**
    unless the passed-through virtual function needs it. With encryption
    enabled, enter and repeat a long, unique disk passphrase using 12–256
    printable ASCII characters. The early boot keyboard uses a US layout.
    The generic installer defaults both encryption and Tailscale to off.
-7. Review your username, access, encryption, graphics, partition sizes and selected
+7. Review your username, access, encryption, Wi-Fi, graphics, partition sizes and selected
    disk. Check the model, serial, size and existing partition count again
    before typing the exact phrase, such as `ERASE /dev/nvme0n1`. An empty
    or mismatched answer cancels. The installer checks disk identity, layout
@@ -134,6 +135,40 @@ missing transport value.
 9. Record the **SSH host fingerprint** and **age.pub SHA-256** from the
    console. After success, remove the USB and reboot. Verify the fingerprint
    before accepting the first SSH connection.
+
+### Wi-Fi during installation
+
+After the disk encryption question, a [private USB with a Wi-Fi preset](custom-iso.md#preset-wi-fi)
+offers to connect to the named network using its saved settings. Choose
+**No** to skip it. If you decline or the connection fails, you can still
+pick a network or install offline. Machines without a detected Wi-Fi adapter
+skip these prompts.
+
+For manual setup, choose **Yes** at **Set up Wi-Fi now?** to open
+NetworkManager. The picker uses a full-screen menu even with
+`--console`. Select your network with the arrow keys, choose
+**Activate** and enter its password. Wait for a star beside the connection,
+then choose **Quit** to return. If you already connected from the live
+shell with `nmtui`, you can skip choosing another network.
+
+The installer asks **Keep Wi-Fi "…" after reboot?** Press Enter for
+**No** to use Wi-Fi only during installation, including for Tailscale
+login. Choose **Yes** to enable automatic reconnection. If more than
+one wireless adapter is connected, pick the one network to save.
+
+Only the connection you approve is saved after disk confirmation. Its
+NetworkManager profile, including any stored password, goes into
+`/etc/NetworkManager/system-connections/t3os-wifi.nmconnection` on the
+installed system. Only root can read that file. Without disk encryption,
+someone with physical access can read it offline. Manually entered passwords
+stay off the USB. A preset stays encrypted on the USB even if you decline
+to save it on the machine. Neither method puts the password in the Nix
+configuration or fleet record.
+
+You can retry if nothing connected, use Ethernet or install offline.
+Networks that need separate certificate files or a password kept only
+in memory may need setup again. To connect later, sign in at the console
+and choose **t3os-manage → Host → Network**.
 
 ## What lands on disk
 

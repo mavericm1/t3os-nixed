@@ -38,11 +38,14 @@ nix run github:mavericm1/t3os-nixed#manage
 * **ISO → Download** fetches and verifies a [release](https://github.com/mavericm1/t3os-nixed/releases).
   **Build** compiles the generic live image. **Customize** prepares a
   [private installer](docs/custom-iso.md) with your login, fleet repository URL,
-  pasted or file-based SSH public keys, Tailscale and encryption choices, and
-  optional GitHub access. **Refresh** keeps your profile on a newer installer.
+  SSH public keys, Tailscale and encryption choices. You can also include
+  [Wi-Fi settings](docs/custom-iso.md#preset-wi-fi) and GitHub access in an
+  encrypted profile. **Refresh** keeps your profile on a newer installer.
 * Boot the assembled ISO and run `sudo t3os-install` for the guided install.
   **Confirmation erases the entire selected disk, including existing partitions.**
   Use x86-64 UEFI and a writable, unmounted disk of at least 60 GB.
+  You can [join Wi-Fi](docs/installer.md#wi-fi-during-installation) and
+  choose whether the machine should reconnect after reboot.
   VirtIO SCSI works with hotplug enabled. Optional LUKS2
   requires a console unlock before SSH works on each boot. See the
   [USB guide](docs/installer.md) before flashing.

@@ -37,13 +37,16 @@ Approved merge ── administrator or opted-in host ──> checked generation
   install. The [release workflow](../.github/workflows/release.yml)
   publishes the generic ISO in verified parts.
 * The [private image builder](../installer/customize.py) adds an allowlisted
-  profile outside the Nix store. GitHub access requires a passphrase-sealed
-  profile. The installed host stores the accepted tokens as local SOPS
-  ciphertext under its own age identity. Only public records go to the fleet.
+  profile outside the Nix store. A Wi-Fi preset or GitHub access requires a
+  passphrase-encrypted profile. The installed host stores accepted GitHub
+  tokens as local SOPS ciphertext under its own age identity. Only public
+  records go to the fleet.
 * The [installer](../installer/install.py) uses the chosen closure for a
   generic first boot. It records hardware and public identity locally.
   The fleet receives that record through a PR. A reviewed rebuild takes
-  over from the bootstrap, including declarative SSH access.
+  over from the bootstrap, including declarative SSH access. The optional
+  [Wi-Fi setup](installer.md#wi-fi-during-installation) saves one approved
+  NetworkManager profile locally, outside the fleet record and Nix store.
 * [Hardware detection](hardware.md) keeps disk UUIDs in the NixOS-generated
   hardware module and a small set of CPU, GPU and virtualization facts in
   `facter.json`. Guest tools and graphics defaults live in the appliance.

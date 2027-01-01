@@ -10,6 +10,8 @@ nix run .#test-fleet
 T3OS_TEST_BUILD=1 nix run .#test-fleet -- Fleet.test_review_real_host_diff
 nix build --no-link .#test-deployment
 nix run .#test-iso
+nix run .#test-iso -- --wifi
+nix run .#test-iso -- --personalized --wifi
 nix run .#test-iso -- --tailscale
 nix run .#test-iso -- --personalized --tailscale
 nix run .#test-iso -- --personalized --scsi --tailscale
@@ -86,6 +88,13 @@ nix run .#test-iso -- --stream
   graphics adapters must appear in the report, and the agent must answer
   a real [`guest-ping`](https://www.qemu.org/docs/master/interop/qemu-ga-ref.html#command-QGA-qapi-schema-guest-ping)
   from the hypervisor on the live ISO and again after installing.
+* `--wifi` uses two simulated wireless radios inside the VM. It enters a
+  disposable password through the real NetworkManager picker, saves the
+  selected connection and checks its permissions and automatic reconnection
+  after reboot. No physical adapter or external network is needed.
+  Add `--personalized` to supply the network through an encrypted ISO profile
+  instead. The guest must join without a second password prompt, get an
+  address over DHCP and reconnect after the user opts in to saving it.
 * `--personalized` builds a private copy with disposable keys and a
   synthetic GitHub credential. It drives the full-screen installer at 80×24,
   unlocks the profile, installs with LUKS2 and types one passphrase at

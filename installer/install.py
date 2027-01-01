@@ -15,6 +15,7 @@ from pathlib import Path
 import github_access
 import hardware
 import install_profile as profile
+import wifi
 from ui import UI, Cancelled
 
 ROOT = Path("/mnt")
@@ -531,6 +532,7 @@ def confirm_plan(
     encrypted,
     cards=(),
     xe_ids=(),
+    network=None,
 ):
     path = disk["path"]
     preview = run(
@@ -567,6 +569,8 @@ def confirm_plan(
         )
     if xe_ids:
         plan.append("Intel Xe override: " + ", ".join(xe_ids))
+    if network:
+        plan.append(f"Wi-Fi after reboot: {network.name}")
     ui.notice("Review the installation", "\n".join(plan))
     phrase = f"ERASE {path}"
     prompt = (
@@ -621,6 +625,7 @@ def install(manifest):
         "on every boot before SSH works. A lost passphrase cannot be recovered.",
         default=defaults.get("encrypt", False),
     )
+    network = wifi.setup(ui, encrypted=encrypted, preset=defaults.get("wifi"))
     cards = hardware.adapters()
     report = hardware.facter_report(cards)
     xe_ids = hardware.choose_xe(ui, cards, report)
@@ -647,6 +652,7 @@ def install(manifest):
         encrypted,
         cards,
         xe_ids,
+        network,
     )
     partition(disk, layout, repart, password)
     with mounted_target(disk, layout, password):
@@ -656,6 +662,14 @@ def install(manifest):
             name, username, key, repository, tailscale, tokens, report, xe_ids
         )
         create_admin(username, manifest["adminUid"])
+        if network:
+            try:
+                network.install(ROOT)
+            except OSError:
+                ui.notice(
+                    "Wi-Fi settings not saved",
+                    "Use t3os-manage → Host → Network to reconnect after reboot.",
+                )
         if tailscale:
             join_tailnet(name)
     message = f"{fingerprints}\n\nInstalled {name}. Remove the USB and reboot.\nConnect with ssh {username}@{name}.local\nRun t3os-manage for host settings."

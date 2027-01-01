@@ -33,6 +33,197 @@ def disk(**overrides):
 
 
 class Installer(unittest.TestCase):
+    def test_usb_wifi_requires_consent_and_can_stay_live_only(self):
+        preset = {"ssid": "Workshop: 5G", "password": " Test:pass! 8 ", "hidden": True}
+        live = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(install.wifi, "CONNECTIONS", live))
+        active = {}
+
+        def network_manager(args, **kwargs):
+            self.assertNotIn(preset["password"], repr(args))
+            if "add" in args:
+                self.assertIn(preset["ssid"], args)
+                self.assertEqual(args[args.index("wifi.hidden") + 1], "yes")
+                active["uuid"] = args[args.index("connection.uuid") + 1]
+                return Mock(stdout=b"[connection]\ntype=wifi\n")
+            elif "load" in args:
+                path = Path(args[-1])
+                self.assertEqual(path.parent, live)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertIn(r"psk=\sTest:pass!\s8\s", path.read_text())
+                active["loaded"] = True
+            elif "up" in args:
+                self.assertIn(active["uuid"], args)
+                self.assertTrue(active["loaded"])
+                active["connected"] = True
+            elif "TYPE" in args:
+                return Mock(stdout="wifi\n")
+            elif "--active" in args:
+                return Mock(stdout="")
+            else:
+                self.fail(f"Unexpected command {args}")
+            return Mock(returncode=0)
+
+        with patch.object(subprocess, "run", side_effect=network_manager):
+            with patch("builtins.input", side_effect=["n", "n"]):
+                self.assertIsNone(
+                    install.wifi.setup(install.ui, encrypted=False, preset=preset)
+                )
+            self.assertFalse(active)
+            with patch("builtins.input", side_effect=["y", ""]) as answers:
+                self.assertIsNone(
+                    install.wifi.setup(install.ui, encrypted=False, preset=preset)
+                )
+            self.assertTrue(active["connected"])
+            self.assertIn(
+                'Keep Wi-Fi "Workshop: 5G" after reboot?', answers.call_args.args[0]
+            )
+            self.assertNotIn(preset["password"], str(answers.call_args_list))
+
+    def test_install_without_a_wifi_adapter_needs_no_network_answers(self):
+        with (
+            patch.object(
+                subprocess, "run", return_value=Mock(stdout="ethernet\nloopback\n")
+            ),
+            patch(
+                "builtins.input", side_effect=AssertionError("Unexpected Wi-Fi prompt")
+            ),
+        ):
+            self.assertIsNone(install.wifi.setup(install.ui, encrypted=False))
+
+    def test_failed_usb_wifi_removes_its_connection_and_offers_the_picker(self):
+        preset = {"ssid": "Nearby", "password": "stale test password", "hidden": False}
+        live = Path(self.enterContext(TemporaryDirectory()))
+        replies = [
+            Mock(stdout="wifi\n"),
+            Mock(stdout=b"[connection]\ntype=wifi\n"),
+            Mock(returncode=0),
+            subprocess.CalledProcessError(4, ["nmcli"]),
+            Mock(returncode=0),
+            Mock(stdout=""),
+        ]
+        with (
+            patch.object(install.wifi, "CONNECTIONS", live),
+            patch.object(subprocess, "run", side_effect=replies) as commands,
+            patch("builtins.input", side_effect=["y", "n"]) as answers,
+            redirect_stdout(StringIO()) as messages,
+        ):
+            self.assertIsNone(
+                install.wifi.setup(install.ui, encrypted=True, preset=preset)
+            )
+        add = commands.call_args_list[1].args[0]
+        added_uuid = add[add.index("connection.uuid") + 1]
+        self.assertEqual(
+            commands.call_args_list[4].args[0][-3:], ["delete", "uuid", added_uuid]
+        )
+        self.assertEqual(list(live.iterdir()), [])
+        self.assertIn("Set up Wi-Fi now?", answers.call_args.args[0])
+        self.assertNotIn(preset["password"], messages.getvalue())
+
+    def test_open_wifi_defaults_to_skip_and_preparation_errors_allow_manual_setup(self):
+        preset = {"ssid": "Guest", "password": None, "hidden": False}
+        with (
+            patch.object(
+                subprocess,
+                "run",
+                side_effect=[
+                    Mock(stdout="wifi\n"),
+                    Mock(stdout=""),
+                    Mock(stdout="wifi\n"),
+                    subprocess.CalledProcessError(1, ["nmcli"]),
+                    Mock(stdout=""),
+                ],
+            ),
+            patch("builtins.input", side_effect=["", "", "y", ""]) as answers,
+            redirect_stdout(StringIO()) as messages,
+        ):
+            for _ in range(2):
+                self.assertIsNone(
+                    install.wifi.setup(install.ui, encrypted=False, preset=preset)
+                )
+        self.assertIn("Open network", answers.call_args_list[0].args[0])
+        self.assertIn("[y/N]", answers.call_args_list[0].args[0])
+        self.assertEqual(answers.call_count, 4)
+        self.assertIn("Set up Wi-Fi now?", answers.call_args.args[0])
+        self.assertIn("Choose a network manually", messages.getvalue())
+
+    def test_wifi_picker_is_optional_and_saving_requires_a_second_yes(self):
+        replies = [
+            "ethernet\nwifi\n",
+            "",
+            "",
+            "abc:802-11-wireless:activated:/etc/NetworkManager/system-connections/Cafe.nmconnection\n",
+            "infrastructure\nCafe: upstairs\n",
+        ]
+        with (
+            patch.object(
+                subprocess, "run", side_effect=[Mock(stdout=value) for value in replies]
+            ) as commands,
+            patch("builtins.input", side_effect=["y", ""]) as prompt,
+        ):
+            self.assertIsNone(install.wifi.setup(install.ui, encrypted=False))
+        self.assertIn("Set up Wi-Fi", prompt.call_args_list[0].args[0])
+        keep = prompt.call_args_list[1].args[0]
+        self.assertIn("Cafe: upstairs", keep)
+        self.assertIn("unencrypted", keep)
+        self.assertIn("[y/N]", keep)
+        self.assertIn(
+            "nmtui-connect", [call.args[0][0] for call in commands.call_args_list]
+        )
+
+    def test_wifi_can_retry_an_empty_picker_or_continue_offline(self):
+        replies = ["wifi\n", "", "", "", "", ""]
+        with (
+            patch.object(
+                subprocess, "run", side_effect=[Mock(stdout=value) for value in replies]
+            ) as commands,
+            patch("builtins.input", side_effect=["y", "y", ""]) as prompt,
+            redirect_stdout(StringIO()),
+        ):
+            self.assertIsNone(install.wifi.setup(install.ui, encrypted=True))
+        self.assertEqual(
+            [call.args[0][0] for call in commands.call_args_list].count(
+                "nmtui-connect"
+            ),
+            2,
+        )
+        self.assertIn("offline", prompt.call_args.args[0])
+
+    def test_escape_at_wifi_confirmation_still_cancels_the_installer(self):
+        with (
+            patch.object(
+                subprocess, "run", side_effect=[Mock(stdout="wifi\n"), Mock(stdout="")]
+            ),
+            patch.object(install.ui, "confirm", side_effect=install.Cancelled),
+            self.assertRaises(install.Cancelled),
+        ):
+            install.wifi.setup(install.ui, encrypted=True)
+
+    def test_wifi_does_not_promise_reconnection_with_a_session_only_password(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            path = directory / "wifi.nmconnection"
+            data = b"[connection]\nuuid=abc\ntype=wifi\n[wifi-security]\nkey-mgmt=wpa-psk\npsk-flags=1\n"
+            path.write_bytes(data)
+            replies = [
+                "wifi\n",
+                f"abc:802-11-wireless:activated:{path}\n",
+                "infrastructure\nOffice\n",
+                data,
+            ]
+            with (
+                patch.object(install.wifi, "CONNECTIONS", directory),
+                patch.object(
+                    subprocess,
+                    "run",
+                    side_effect=[Mock(stdout=value) for value in replies],
+                ),
+                patch("builtins.input", side_effect=["n", "y"]),
+                redirect_stdout(StringIO()) as output,
+            ):
+                self.assertIsNone(install.wifi.setup(install.ui, encrypted=True))
+            self.assertIn("Host → Network", output.getvalue())
+
     def test_admin_assignment_is_explicit_and_unique(self):
         with (
             patch.object(install, "run") as command,

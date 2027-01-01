@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import wifi
 from github_access import validate_tokens
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "nix/operator"))
@@ -97,6 +98,10 @@ def public_key_input(value, *, live=False):
     return public_key(line)
 
 
+def requires_encryption(data):
+    return "github" in data or "wifi" in data
+
+
 def validate(data, *, encrypted):
     if (
         not isinstance(data, dict)
@@ -113,10 +118,9 @@ def validate(data, *, encrypted):
         "tailscale",
         "encrypt",
         "github",
+        "wifi",
     }:
-        raise ValueError(
-            "Unknown install setting. Only installer defaults and GitHub credentials are supported."
-        )
+        raise ValueError("Unknown install setting.")
     for name, pattern in (
         ("username", USERNAME),
         ("hostname", HOST),
@@ -142,6 +146,10 @@ def validate(data, *, encrypted):
                 "GitHub credentials require a passphrase-encrypted profile bound to a fleet repository."
             )
         validate_tokens(data["github"])
+    if "wifi" in data:
+        if not encrypted:
+            raise ValueError("Wi-Fi settings require a passphrase-encrypted profile.")
+        wifi.validate(data["wifi"])
     return data
 
 
@@ -166,7 +174,7 @@ def load(ui, path=Path("/iso") / PROFILE):
 
 
 def save(data, destination):
-    private = "github" in data
+    private = requires_encryption(data)
     validate(data, encrypted=private)
     raw = json.dumps(data).encode()
     if private:

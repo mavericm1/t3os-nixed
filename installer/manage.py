@@ -15,6 +15,7 @@ import fleet_preferences
 import github_access
 import hardware
 import install_profile as profile
+import wifi
 from ui import UI, Cancelled
 
 ETC = Path("/etc/t3os")
@@ -622,10 +623,23 @@ def private_iso(ui, *, refresh=False):
         "Add GitHub access for enrollment and agents?\nA passphrase will protect the USB profile.",
     ):
         data["github"] = github_access.prompt_tokens(ui)
+    if ui.confirm(
+        "Wi-Fi",
+        "Include a Wi-Fi network in the encrypted USB profile?\n"
+        "The installer will ask before connecting and before saving it on disk.",
+    ):
+        data["wifi"] = wifi.prompt(ui)
     summary = f"Create {output_path}?\n\n{len(data.get('sshKeys', []))} SSH keys  /  {data.get('repository', 'No preset fleet')}\n"
+    if "github" in data:
+        summary += "GitHub access included.\n"
+    if "wifi" in data:
+        network = data["wifi"]
+        security = "Open" if network["password"] is None else "Personal"
+        visibility = ", hidden" if network["hidden"] else ""
+        summary += f'Wi-Fi "{network["ssid"]}" ({security}{visibility})\n'
     summary += (
-        "Encrypted GitHub access included."
-        if "github" in data
+        "One USB passphrase protects the entire profile."
+        if profile.requires_encryption(data)
         else "Public defaults only."
     )
     if not ui.confirm("Build private ISO", summary):

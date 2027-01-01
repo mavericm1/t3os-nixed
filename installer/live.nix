@@ -51,6 +51,7 @@ let
       cryptsetup
       coreutils
       dialog
+      networkmanager
       openssh
       sops
       tailscale
@@ -100,6 +101,11 @@ in
         source = pkgs.writeText "t3os-profile" (builtins.toJSON { version = 1; });
         target = "/t3os-profile";
       }
+      # Keep the empty profile compatible with earlier customization tools.
+      {
+        source = pkgs.writeText "t3os-wifi-presets" "Supports encrypted Wi-Fi presets.\n";
+        target = "/t3os-wifi-presets";
+      }
     ];
     prependToMenuLabel = "T3OS Nixed • ";
     squashfsCompression = "zstd -Xcompression-level 6";
@@ -116,7 +122,8 @@ in
   services.getty.helpLine = lib.mkForce ''
     T3OS Nixed | Live USB
     Try the tools with 't3os doctor' or read 't3os guide'.
-    Run 'sudo t3os-install' to choose a disk (UEFI). Confirming erases it.
+    Run 'sudo t3os-install' to choose a disk (UEFI) and set up optional Wi-Fi.
+    Confirming installation erases the selected disk. Offline installs work too.
     Booting alone does not install anything. SSH is disabled on this USB.
   '';
 }

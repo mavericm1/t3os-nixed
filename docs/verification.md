@@ -138,6 +138,32 @@ nix run .#test-iso -- --stream
   A separate PulseAudio receiver checks a 731 Hz tone to catch silent
   audio streams. No external tailnet, speakers or physical display are used.
 
+## Continuous integration
+
+[CI](../.github/workflows/ci.yml) runs on pull requests, pushes to `main` and `dev`, and
+manual dispatches using GitHub-hosted `ubuntu-24.04` runners with KVM and
+`magic-nix-cache-action` (backed by the repository's GitHub Actions cache, with
+FlakeHub and diagnostic telemetry disabled):
+
+* **Always on every PR, push to `main`/`dev`, and manual dispatch**:
+  `nix flake check --no-update-lock-file`,
+  `nix flake check --all-systems --no-build --no-update-lock-file --option allow-import-from-derivation false`,
+  and `nix run --no-update-lock-file .#test-fleet`.
+* **Path-triggered KVM VM tests on PRs (always on `main`/`dev` pushes and manual dispatch)**:
+  `.#test-spaces` runs when `flake.*`, `nix/modules/{appliance,host,spaces,streaming}.nix`,
+  `nix/{spaces,streaming,tools}/`, `nix/source.nix`, `tests/{spaces,modules}.nix`, or
+  `.github/workflows/ci.yml` change; `.#test-deployment` runs when `flake.*`,
+  `nix/modules/{appliance,deployment,garbage-collection}.nix`, `nix/{deployment,operator}/`,
+  `nix/source.nix`, `tests/{deployment.nix,deployment_vm.py,modules.nix}`, or `.github/workflows/ci.yml` change.
+* **Opt-in live ISO VM test ([Live ISO VM test](../.github/workflows/iso-test.yml))**:
+  apply the `run-iso-tests` label to a PR (or dispatch the workflow manually) to run
+  `nix run --no-update-lock-file .#test-iso -- --stream` in a separate workflow so
+  labeling never cancels main PR checks. This workflow intentionally omits
+  `magic-nix-cache-action` so multi-gigabyte ISO images do not evict cached PR check
+  and VM derivations. Note that GitHub's manual dispatch UI only lists workflows
+  present on the repository's default branch (`main`).
+* Branch protection can require the single aggregate **`CI ready`** check.
+
 ## Publish a generic ISO
 
 Run [Release live ISO](../.github/workflows/release.yml) from the Actions tab
@@ -147,8 +173,9 @@ the release as a prerelease. The manual run creates the tag only at
 publication. A regular push to `main` leaves releases unchanged.
 
 The build job has read-only repository access. It checks the flake and
-fleet, builds the generic ISO, runs the deployment VM, offline USB streaming
-and encrypted SCSI installation tests when KVM is available, then [packages and verifies](../.github/package-iso.sh) the
+fleet, builds the generic ISO, runs the deployment VM, per-agent spaces VM,
+offline USB streaming and encrypted SCSI installation tests when KVM is
+available, then [packages and verifies](../.github/package-iso.sh) the
 numbered parts. A separate publication job checks the artifact and hashes
 again before publishing with the workflow token. It has no private image
 inputs. Never add a personal profile, SSH private key or fleet token to

@@ -19,9 +19,10 @@ nix run .#test-iso -- --stream
 ```
 
 * [Module checks](../tests/modules.nix) cover disabled and enabled imports,
-  appliance access policy, loopback binding, version pinning and mixed
-  architecture inventory. They evaluate a KVM guest with Bochs and an
-  Intel GPU using Xe, plus a bare-metal Intel machine that keeps i915.
+  appliance access policy, automatic garbage collection and host overrides,
+  loopback binding, version pinning and mixed architecture inventory.
+  They evaluate a KVM guest with Bochs and an Intel GPU using Xe, plus a
+  bare-metal Intel machine that keeps i915.
   [Hardware tests](../tests/test_hardware.py) use fixture PCI devices
   and simulated encoder outcomes to exercise selection, timeout and fallback.
   The native flake checks also exercise the tool
@@ -56,6 +57,10 @@ nix run .#test-iso -- --stream
   a sudo password and reboots into the staged system. It also checks
   that the agent, extra arguments and other administrator commands get
   no passwordless access. It requires KVM on x86-64 Linux.
+  The same VM runs the real Nix collector on its own disk. It checks
+  that the newest eight system generations and the separate user profile
+  survive. After reboot, the test advances the guest clock to verify that
+  an unreferenced store path survives day 14 and is collected on day 15.
 * [USB acceptance tests](../tests/usb.py) require x86-64 Linux with access
   to `/dev/kvm`. Allow 8 GiB guest RAM, about 15 GiB temporary space and
   space for Nix store paths. The test boots an OVMF guest with the read-only
@@ -64,8 +69,10 @@ nix run .#test-iso -- --stream
   refuses the live media, checks that cancellation leaves the disk unchanged,
   confirms the install and verifies that the used disk appears for reinstall.
   The second boot omits live media and restricts networking
-  to local SSH forwarding. The test compares the console host key to SSH,
-  checks that the chosen username, administrator UID 1000 and agent UID 1001
+  to local SSH forwarding. The test compares the console host key to SSH
+  and verifies that the garbage collection timer is active. It runs the
+  collector before testing the offline tools on the fresh installation.
+  It checks that the chosen username, administrator UID 1000 and agent UID 1001
   match the fleet record and on-disk ownership, verifies sudo
   with the supplied password and checks agent isolation, frozen instructions,
   writable project state, direct and offline Nix commands, disk layout,

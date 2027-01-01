@@ -3,7 +3,8 @@
 {
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = false;
-  boot.loader.systemd-boot.configurationLimit = 8;
+  # Older fleet snapshots predate t3os.gc and still import this machine record.
+  boot.loader.systemd-boot.configurationLimit = lib.mkDefault (config.t3os.gc.keepGenerations or 8);
   zramSwap.enable = true;
 
   # Linux tailscaled has one operator. The human uses password-protected

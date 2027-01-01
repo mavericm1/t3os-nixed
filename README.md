@@ -207,6 +207,10 @@ fleet and proposes a lockfile update. It never deploys a machine.
 See [updates and rollback](docs/updates.md) for local snapshots, version pins
 and how to avoid interrupting sessions.
 
+Installed appliances run [Nix garbage collection](docs/updates.md#automatic-nix-garbage-collection)
+every 15 days by default. Each run keeps eight system generations including
+the current one, then reclaims unreferenced store paths.
+
 ## Operating the fleet
 
 1. [Download or build](docs/installer.md) a reusable, credential-free USB, or [personalize a private copy](docs/custom-iso.md).

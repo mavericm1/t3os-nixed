@@ -510,6 +510,17 @@ def verify(
                 **kwargs,
             )
 
+        # Exercise collection on a fresh system with fewer than eight
+        # generations. The following offline commands still need its inputs.
+        ssh(
+            username,
+            """
+            systemctl is-active --quiet nix-gc.timer
+            sudo -S -k -p '' systemctl start nix-gc.service
+            test "$(readlink -e /run/current-system)" = "$(readlink -e /nix/var/nix/profiles/system)"
+            """,
+            input=password + "\n",
+        )
         ssh(
             "agent",
             """

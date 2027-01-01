@@ -119,6 +119,45 @@ Verify that host before [signing the same revision for the fleet](signed-deploym
 For manual deployments, [deploy one host](fleet.md#deploy-one-reviewed-host)
 and check it before updating the rest.
 
+## Automatic Nix garbage collection
+
+Installed appliances and fleet hosts run [Nix garbage collection](../nix/modules/garbage-collection.nix)
+every **15 days** by default. Each run keeps the **eight most recent system
+generations** including the current generation, then reclaims store paths
+that have no remaining references. Generations can accumulate between runs.
+The live USB and standalone agent module leave the host's cleanup policy alone.
+
+Pruning targets only `/nix/var/nix/profiles/system`. Nix counts back from the
+selected generation and [also keeps newer generations after a rollback](https://nix.dev/manual/nix/stable/command-ref/nix-env/delete-generations.html).
+User profiles and the previous system pinned during a pending deployment
+remain protected. New installs use the same limit for the systemd-boot menu.
+Older machine records may specify a separate `boot.loader.systemd-boot.configurationLimit`.
+
+The persistent `nix-gc.timer` checks daily at 03:15 UTC. It collects on the
+first check, then every 15 days after a successful run. A skipped service
+on intervening days is expected. The date survives reboots. A missed check
+catches up at startup, and a failed run is retried at the next check.
+
+To change the defaults, set the following options in the fleet's
+`common.nix` or an individual host module. Set `nix.gc.automatic = false;`
+to disable both scheduled pruning and collection.
+
+```nix
+{
+  t3os.gc.intervalDays = 15;
+  t3os.gc.keepGenerations = 8;
+}
+```
+
+On a host, check the next daily trigger, the collection log and the
+remaining system generations with these commands.
+
+```sh
+systemctl list-timers nix-gc.timer
+sudo journalctl -u nix-gc.service
+sudo nix-env --profile /nix/var/nix/profiles/system --list-generations
+```
+
 ## Rollback
 
 To recover, choose a previous generation in systemd-boot, or run

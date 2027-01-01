@@ -12,6 +12,7 @@ in
     ./host.nix
     ./admin.nix
     ./deployment.nix
+    ./garbage-collection.nix
     ./github.nix
     ./graphics.nix
     ./streaming.nix

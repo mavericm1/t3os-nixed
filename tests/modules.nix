@@ -62,6 +62,7 @@ let
       };
       bare = {
         t3os.adminUser = "mira";
+        nix.gc.automatic = false;
         t3os.streaming = {
           hardwareEncoding = false;
           autoStart = false;
@@ -81,7 +82,12 @@ let
         };
       };
       nova = { lib, ... }: {
+        imports = [ ../installer/machine.nix ];
         nixpkgs.hostPlatform = lib.mkDefault "aarch64-linux";
+        t3os.gc = {
+          intervalDays = 7;
+          keepGenerations = 4;
+        };
         t3os.streaming.enable = false;
         t3os.adminUser = "dev-user";
         t3os.deployment = {
@@ -123,6 +129,22 @@ assert !on.hardware.graphics.enable && !on.services.qemuGuest.enable;
 assert !(on.users.users ? operator) && !on.services.openssh.enable;
 assert !(on.systemd.user.services ? t3os);
 assert !live.services.openssh.enable && live.services.qemuGuest.enable;
+assert !off.nix.gc.automatic && !on.nix.gc.automatic && !live.nix.gc.automatic;
+assert lib.all (
+  host:
+  host.nix.gc.automatic
+  && host.nix.gc.options == ""
+  && host.t3os.gc.intervalDays == 15
+  && host.t3os.gc.keepGenerations == 8
+  && builtins.elem "timers.target" host.systemd.timers.nix-gc.wantedBy
+  && host.systemd.timers.nix-gc.timerConfig.Persistent
+  && host.systemd.timers.nix-gc.timerConfig.OnCalendar == [ "03:15 UTC" ]
+) (lib.attrValues targets ++ [ atlas ]);
+assert machine.boot.loader.systemd-boot.configurationLimit == machine.t3os.gc.keepGenerations;
+assert !(bare.systemd.timers ? nix-gc) && bare.systemd.services.nix-gc.preStart == "";
+assert
+  fleet.nova.config.t3os.gc.intervalDays == 7 && fleet.nova.config.t3os.gc.keepGenerations == 4;
+assert fleet.nova.config.boot.loader.systemd-boot.configurationLimit == 4;
 assert machine.security.sudo.wheelNeedsPassword;
 assert !(machine.systemd.timers ? t3os-deploy);
 assert !(machine.environment.etc ? "t3os/check-now");

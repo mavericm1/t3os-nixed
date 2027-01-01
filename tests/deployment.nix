@@ -9,7 +9,10 @@ in
 pkgs.testers.runNixOSTest {
   name = "t3os-reviewed-deployment";
   nodes.machine = { lib, ... }: {
-    imports = [ ../nix/modules/deployment.nix ];
+    imports = [
+      ../nix/modules/deployment.nix
+      ../nix/modules/garbage-collection.nix
+    ];
     # Isolate the deployment module from the workstation's large tool profile.
     options.t3os = {
       adminUser = lib.mkOption { default = "mira"; };
@@ -29,6 +32,12 @@ pkgs.testers.runNixOSTest {
     };
     config = {
       nix.enable = true;
+      # Exercise the real timer on demand, only against the VM's disk.
+      nix.gc.dates = "*-*-* *:*:00/5 UTC";
+      systemd.timers.nix-gc = {
+        wantedBy = lib.mkForce [ ];
+        timerConfig.AccuracySec = "100ms";
+      };
       environment.systemPackages = [
         pkgs.gitMinimal
         pkgs.openssh
@@ -36,6 +45,7 @@ pkgs.testers.runNixOSTest {
       system.switch.enable = true;
       virtualisation = {
         useBootLoader = true;
+        mountHostNixStore = false;
         useEFIBoot = true;
         memorySize = 3072;
         diskSize = 8192;
@@ -89,6 +99,44 @@ pkgs.testers.runNixOSTest {
     original = machine.succeed("readlink -e /run/current-system").strip()
     state = "/var/lib/t3os-deploy"
     profile = "/nix/var/nix/profiles/system"
+
+    def generations(path: str) -> list[int]:
+        lines = machine.succeed(f"nix-env -p {path} --list-generations").splitlines()
+        return [int(line.split()[0]) for line in lines]
+
+    def unreferenced(name: str) -> str:
+        path = machine.succeed(f"echo {name} > /tmp/{name} && nix-store --add /tmp/{name}").strip()
+        machine.succeed(f"test -s {path}")
+        return path
+
+    with subtest("The collector keeps eight system generations and leaves other profiles alone"):
+        other = "/nix/var/nix/profiles/per-user/root/test"
+        machine.succeed("mkdir -p /nix/var/nix/profiles/per-user/root")
+        alternate = machine.succeed(f"readlink -e {original}/specialisation/good").strip()
+        for path in (profile, other):
+            machine.succeed(f"""
+                set -e
+                for n in 1 2 3 4 5; do
+                    nix-env -p {path} --set {alternate}
+                    nix-env -p {path} --set {original}
+                done
+            """)
+        before = generations(profile)
+        untouched = generations(other)
+        assert len(before) > 8 and len(untouched) > 8, (before, untouched)
+        unused = unreferenced("unused-before-gc")
+        machine.succeed("systemctl start nix-gc.timer")
+        machine.wait_until_succeeds(f"test ! -e {unused} && test $(systemctl is-active nix-gc.service) = inactive", timeout=45)
+        machine.succeed("systemctl stop nix-gc.timer")
+        assert generations(profile) == before[-8:], generations(profile)
+        assert generations(other) == untouched
+        machine.succeed(f"test $(readlink -e {profile}) = {original}")
+
+    with subtest("Another check on the same day skips collection"):
+        first = int(machine.succeed("date -u +%s"))
+        later = unreferenced("unused-after-gc")
+        machine.succeed("systemctl start nix-gc.service")
+        machine.succeed(f"test -e {later}")
 
     driver = "${driver}"
     machine.succeed(f"{driver} prepare")
@@ -158,5 +206,16 @@ pkgs.testers.runNixOSTest {
         machine.succeed("grep -Fx staged /etc/activated")
         machine.succeed("test ! -e /etc/t3os/check-now")
         machine.succeed(f"grep -q verified {state}/status.json && test ! -e {state}/pending.json")
+
+    with subtest("The 15-day interval survives a reboot and a staged update"):
+        machine.succeed(f"date -u -s @{first + 14 * 86400}")
+        machine.succeed("systemctl start nix-gc.service")
+        machine.succeed(f"test -e {later}")
+        machine.succeed(f"date -u -s @{first + 15 * 86400}")
+        machine.succeed("systemctl start nix-gc.timer")
+        machine.wait_until_succeeds(f"test ! -e {later}", timeout=30)
+        machine.succeed(f"test $(readlink -e {profile}) = {staged}")
+        assert len(generations(profile)) == 8
+        assert generations(other) == untouched
   '';
 }

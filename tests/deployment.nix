@@ -32,6 +32,9 @@ pkgs.testers.runNixOSTest {
     };
     config = {
       nix.enable = true;
+      # The entire VM disk is 8 GiB. Keep low-space GC from collecting the
+      # unreferenced timer probe before its scheduled 15-day deadline.
+      nix.settings.min-free = 0;
       # Exercise the real timer on demand, only against the VM's disk.
       nix.gc.dates = "*-*-* *:*:00/5 UTC";
       systemd.timers.nix-gc = {

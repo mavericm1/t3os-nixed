@@ -4,6 +4,7 @@ on:
     paths:
       - "nix/modules/garbage-collection.nix"
       - "tests/modules.nix"
+      - "tests/deployment.nix"
       - ".github/workflows/low-space-gc.yml"
 
 permissions:
@@ -17,5 +18,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          enable_kvm: true
       - name: Check NixOS host defaults and overrides
         run: nix build --no-link --no-update-lock-file .#checks.x86_64-linux.module-policy
+      - name: Verify scheduled collection across deployment and reboot
+        run: nix build --no-link --no-update-lock-file .#test-deployment

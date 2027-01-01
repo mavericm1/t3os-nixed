@@ -1,0 +1,185 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{ github.event_name == 'workflow_dispatch'
+        && format('ci-dispatch-{0}', github.run_id)
+        || format('ci-{0}', github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Detect affected VM suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      spaces: ${{ steps.filter.outputs.spaces }}
+      deployment: ${{ steps.filter.outputs.deployment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: filter
+        name: Determine which VM tests apply
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            # On pull_request, actions/checkout checks out the synthetic merge commit
+            # where HEAD^1 is the exact base tip and HEAD is the merged tree under test.
+            changed=$(git diff --name-only --no-renames HEAD^1 HEAD --)
+            spaces=false
+            deployment=false
+            if grep -Eq '^(flake\.(nix|lock)|nix/(modules/(appliance|host|spaces|streaming)\.nix|(spaces|streaming|tools)/.*|source\.nix)|tests/(spaces\.nix|modules\.nix)|\.github/workflows/ci\.yml)$' <<< "$changed"; then
+              spaces=true
+            fi
+            if grep -Eq '^(flake\.(nix|lock)|nix/(modules/(appliance|deployment|garbage-collection)\.nix|(deployment|operator)/.*|source\.nix)|tests/(deployment(_vm\.py|\.nix)|modules\.nix)|\.github/workflows/ci\.yml)$' <<< "$changed"; then
+              deployment=true
+            fi
+          else
+            spaces=true
+            deployment=true
+          fi
+          {
+            echo "spaces=$spaces"
+            echo "deployment=$deployment"
+          } >> "$GITHUB_OUTPUT"
+
+  checks:
+    name: Flake, policy and fleet checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            max-jobs = 2
+            cores = 2
+      - uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+        with:
+          use-gha-cache: true
+          use-flakehub: false
+          diagnostic-endpoint: ""
+      - name: Run flake checks and unit tests
+        run: nix flake check --no-update-lock-file
+      - name: Evaluate all supported systems without IFD
+        run: |
+          nix flake check --all-systems --no-build --no-update-lock-file \
+            --option allow-import-from-derivation false
+      - name: Run fleet integration tests
+        run: nix run --no-update-lock-file .#test-fleet
+
+  vm-spaces:
+    name: Per-agent X11 spaces and /tmp aging VM
+    needs: changes
+    if: needs.changes.outputs.spaces == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make room for the VM closure and guest disk
+        if: runner.environment == 'github-hosted'
+        run: |
+          df -h /
+          if (( $(df -BG --output=avail / | tail -1 | tr -d ' G') < 30 )); then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+              /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+            df -h /
+          fi
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          enable_kvm: true
+          extra_nix_config: |
+            max-jobs = 2
+            cores = 2
+      - uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+        with:
+          use-gha-cache: true
+          use-flakehub: false
+          diagnostic-endpoint: ""
+      - name: Run per-agent spaces and /tmp cleanup VM test
+        run: nix build --no-link --no-update-lock-file .#test-spaces
+
+  vm-deployment:
+    name: Reviewed deployment and GC VM
+    needs: changes
+    if: needs.changes.outputs.deployment == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make room for the VM closure and 8 GiB guest disk
+        if: runner.environment == 'github-hosted'
+        run: |
+          df -h /
+          if (( $(df -BG --output=avail / | tail -1 | tr -d ' G') < 30 )); then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+              /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+            df -h /
+          fi
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          enable_kvm: true
+          extra_nix_config: |
+            max-jobs = 2
+            cores = 2
+      - uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+        with:
+          use-gha-cache: true
+          use-flakehub: false
+          diagnostic-endpoint: ""
+      - name: Verify reviewed deployment and scheduled GC across reboot
+        run: nix build --no-link --no-update-lock-file .#test-deployment
+
+  ready:
+    name: CI ready
+    needs: [changes, checks, vm-spaces, vm-deployment]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify all required and triggered jobs succeeded
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CHECKS: ${{ needs.checks.result }}
+          SPACES: ${{ needs.vm-spaces.result }}
+          DEPLOYMENT: ${{ needs.vm-deployment.result }}
+          RUN_SPACES: ${{ needs.changes.outputs.spaces }}
+          RUN_DEPLOYMENT: ${{ needs.changes.outputs.deployment }}
+        run: |
+          set -euo pipefail
+          printf 'changes=%s checks=%s vm-spaces=%s(run=%s) vm-deployment=%s(run=%s)\n' \
+            "$CHANGES" "$CHECKS" "$SPACES" "$RUN_SPACES" "$DEPLOYMENT" "$RUN_DEPLOYMENT"
+          for decision in "$RUN_SPACES" "$RUN_DEPLOYMENT"; do
+            [[ "$decision" == "true" || "$decision" == "false" ]]
+          done
+          [[ "$CHANGES" == "success" ]]
+          [[ "$CHECKS" == "success" ]]
+          if [[ "$RUN_SPACES" == "true" ]]; then
+            [[ "$SPACES" == "success" ]]
+          else
+            [[ "$SPACES" == "skipped" ]]
+          fi
+          if [[ "$RUN_DEPLOYMENT" == "true" ]]; then
+            [[ "$DEPLOYMENT" == "success" ]]
+          else
+            [[ "$DEPLOYMENT" == "skipped" ]]
+          fi

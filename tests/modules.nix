@@ -84,6 +84,11 @@ let
       nova = { lib, ... }: {
         imports = [ ../installer/machine.nix ];
         nixpkgs.hostPlatform = lib.mkDefault "aarch64-linux";
+        nix.settings = {
+          min-free = 1073741824;
+          max-free = 2147483648;
+          min-free-check-interval = 10;
+        };
         t3os.gc = {
           intervalDays = 7;
           keepGenerations = 4;
@@ -133,6 +138,9 @@ assert !off.nix.gc.automatic && !on.nix.gc.automatic && !live.nix.gc.automatic;
 assert lib.all (
   host:
   host.nix.gc.automatic
+  && host.nix.settings.min-free == 8589934592
+  && host.nix.settings.max-free == 12884901888
+  && host.nix.settings.min-free-check-interval == 5
   && host.nix.gc.options == ""
   && host.t3os.gc.intervalDays == 15
   && host.t3os.gc.keepGenerations == 8
@@ -140,6 +148,15 @@ assert lib.all (
   && host.systemd.timers.nix-gc.timerConfig.Persistent
   && host.systemd.timers.nix-gc.timerConfig.OnCalendar == [ "03:15 UTC" ]
 ) (lib.attrValues targets ++ [ atlas ]);
+assert lib.all (host: !(host.nix.settings ? min-free)) [
+  off
+  on
+  live
+  bare
+];
+assert fleet.nova.config.nix.settings.min-free == 1073741824;
+assert fleet.nova.config.nix.settings.max-free == 2147483648;
+assert fleet.nova.config.nix.settings.min-free-check-interval == 10;
 assert machine.boot.loader.systemd-boot.configurationLimit == machine.t3os.gc.keepGenerations;
 assert !(bare.systemd.timers ? nix-gc) && bare.systemd.services.nix-gc.preStart == "";
 assert

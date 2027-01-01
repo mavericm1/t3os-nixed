@@ -121,8 +121,14 @@ and check it before updating the rest.
 
 ## Automatic Nix garbage collection
 
-Installed appliances and fleet hosts run [Nix garbage collection](../nix/modules/garbage-collection.nix)
-every **15 days** by default. Each run keeps the **eight most recent system
+Installed appliances and fleet hosts use [Nix garbage collection](../nix/modules/garbage-collection.nix)
+during builds and on a schedule. During builds, Nix checks free space on
+the store filesystem at most once every **5 seconds**. Below **8 GiB**
+free, it tries to reclaim enough unreferenced paths to reach **12 GiB**.
+This preserves all profile generations. Available garbage may be too
+small to reach the target.
+
+The scheduled job runs every **15 days** by default. Each run keeps the **eight most recent system
 generations** including the current generation, then reclaims store paths
 that have no remaining references. Generations can accumulate between runs.
 The live USB and standalone agent module leave the host's cleanup policy alone.
@@ -140,10 +146,17 @@ catches up at startup, and a failed run is retried at the next check.
 
 To change the defaults, set the following options in the fleet's
 `common.nix` or an individual host module. Set `nix.gc.automatic = false;`
-to disable both scheduled pruning and collection.
+to disable scheduled cleanup and omit the T3OS low-space defaults.
+Set only `nix.settings.min-free = 0;` to disable low-space collection
+while retaining the scheduled job.
 
 ```nix
 {
+  nix.settings = {
+    min-free = 8589934592; # bytes
+    max-free = 12884901888; # bytes
+    min-free-check-interval = 5; # seconds
+  };
   t3os.gc.intervalDays = 15;
   t3os.gc.keepGenerations = 8;
 }

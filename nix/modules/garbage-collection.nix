@@ -36,6 +36,13 @@ in
     dates = lib.mkDefault "03:15 UTC";
   };
 
+  # Nix checks available space during builds without pruning generations.
+  config.nix.settings = lib.mkIf config.nix.gc.automatic {
+    min-free = lib.mkDefault (8 * 1024 * 1024 * 1024);
+    max-free = lib.mkDefault (12 * 1024 * 1024 * 1024);
+    min-free-check-interval = lib.mkDefault 5;
+  };
+
   # Prune only the system profile. NixOS then runs nix-collect-garbage,
   # which respects user profiles and the deployment service's rollback root.
   config.systemd.services.nix-gc = lib.mkIf config.nix.gc.automatic {

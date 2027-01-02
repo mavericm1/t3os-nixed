@@ -68,7 +68,8 @@ profiles have no automatic application checks.
 
 The installed host policy controls the update. To opt out on one host,
 set `t3os.server.autoUpdate = false;` in its reviewed Nix module. Use
-`common.nix` for fleet-wide changes. The defaults are
+`common.nix` for fleet-wide changes. To follow the stable channel, keep
+the default settings shown below.
 
 ```nix
 t3os.server = {

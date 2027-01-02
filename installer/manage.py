@@ -460,7 +460,7 @@ def fleet(ui):
             ("Update", "Preview a distribution update and open a PR"),
             ("Deploy", "Stage a reviewed generation for this host"),
             ("Signing", "Set up, test or authorize SSH deployments"),
-            ("Check now", "Check one host or the fleet for approved OS and T3 Code updates"),
+            ("Check now", "Check for approved OS changes and T3 Code updates"),
         ],
     )
     if action == "Create":

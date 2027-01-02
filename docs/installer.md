@@ -23,6 +23,78 @@ Each authorized key grants SSH access as both your chosen account and
 `agent`. Your account requires a local password for sudo. The agent has no
 sudo access. SSH password login and root SSH login are disabled.
 
+## Write or update a USB stick on Linux
+
+Run the wizard as your regular user on a Linux workstation with Nix and
+sudo. **The selected USB drive will be overwritten.** An 8 GB or larger stick
+is a practical choice. Unmount all its partitions but leave it plugged in.
+Disconnect other external drives if you can. Writing replaces the partition
+layout. It does not securely erase unused space.
+
+From this checkout, start directly with one of these commands. Add
+`--console` for numbered menus.
+
+| Goal | Command |
+| --- | --- |
+| Make a bootable installer | `nix run .#manage -- --usb` |
+| Update an existing private stick | `nix run .#manage -- --update-usb` |
+
+Both are also available under **ISO** in `t3os-manage`.
+
+1. Choose the stick by device path, model, serial and size. The wizard
+   only lists idle, writable whole disks Linux reports as both USB and
+   removable. It skips mounted filesystems, active swap and disks used by
+   other storage layers. It never unmounts anything for you.
+2. Choose **Latest** to download the most recently published T3OS Nixed
+   installer, including prereleases. **Tag** selects a specific release.
+   Both check every part and the complete image against the release
+   checksums, then remove the temporary download when finished. Allow
+   space for one generic ISO in your temporary directory. **Build** uses
+   the locked flake and requires an x86-64 Linux builder. **File** uses
+   a trusted, complete local T3OS Nixed ISO.
+3. With **Write USB**, choose **Yes** to personalize a generic base.
+   Set the login, hostname, fleet repository, SSH public keys, LUKS2 and
+   Tailscale defaults. You can include [Wi-Fi and GitHub credentials](custom-iso.md)
+   in a passphrase-encrypted profile. Enter a fleet repository to see the
+   GitHub token options. Tailscale login, local passwords and the installation
+   disk choice stay at the live console. Choose **No** for a generic stick.
+   A local ISO that already has a profile is copied as-is.
+4. Check the drive and base again. Type the exact `ERASE` phrase shown for
+   your USB path. The wizard uses sudo for device access and checks that
+   the drive has not changed. A personalized image streams straight to the
+   stick without saving a private ISO. Wait for the image and profile
+   verification to finish before removing the drive.
+
+### Keep your profile on a newer installer
+
+Choose **Update USB** to read the profile from the selected stick with
+sudo. Choose a newer **generic** base. You don't need the old ISO, a new
+passphrase or the original credentials. The wizard copies the profile
+byte for byte and checks it again after writing. The installer will still
+ask for the original passphrase when you use the stick. An encrypted
+profile needs a base that supports Wi-Fi presets. **Other files and
+partitions on the USB are lost.** Use **Write USB** for a generic stick
+or to change your presets.
+
+**Latest** checks the release tag recorded on personalized sticks created
+with **Latest** or **Tag**. If the tag matches, it skips the download and
+leaves the stick alone. Choose **Tag** to reinstall that release. Older
+sticks and local images may have no release tag. In that case, check the
+proposed base before confirming the rewrite.
+
+Before overwriting the stick, Update USB saves a private recovery file in
+`$XDG_STATE_HOME/t3os/usb` (default `~/.local/state/t3os/usb`). It contains
+only the existing profile, with any secrets still encrypted. Success removes
+this temporary copy. If writing or verification fails, keep the file and
+use the path printed by the wizard to recover onto a suitable stick.
+
+```sh
+nix run .#manage -- --restore-usb /path/to/saved.profile
+```
+
+Verify the recovered stick before deleting the saved profile. If you
+have a private ISO instead, you can [refresh its profile](custom-iso.md#update-an-existing-private-iso).
+
 ## Download or build the ISO
 
 Use `nix run github:mavericm1/t3os-nixed#manage` and select **ISO →

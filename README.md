@@ -35,13 +35,17 @@ Open the terminal menu from a workstation with Nix. No checkout is required.
 nix run github:mavericm1/t3os-nixed#manage
 ```
 
+* On Linux, **ISO → Write USB** [writes a bootable stick](docs/installer.md#write-or-update-a-usb-stick-on-linux)
+  and verifies it. Answer the setup questions now or use a generic installer.
+  **ISO → Update USB** puts your existing profile on a new T3OS Nixed base
+  without retyping credentials. **Both actions erase the selected USB drive.**
 * **ISO → Download** fetches and verifies a [release](https://github.com/mavericm1/t3os-nixed/releases).
   **Build** compiles the generic live image. **Customize** prepares a
   [private installer](docs/custom-iso.md) with your login, fleet repository URL,
   SSH public keys, Tailscale and encryption choices. You can also include
   [Wi-Fi settings](docs/custom-iso.md#preset-wi-fi) and GitHub access in an
   encrypted profile. **Refresh** keeps your profile on a newer installer.
-* Boot the assembled ISO and run `sudo t3os-install` for the guided install.
+* Boot the stick or assembled ISO and run `sudo t3os-install` for the guided install.
   **Confirmation erases the entire selected disk, including existing partitions.**
   Use x86-64 UEFI and a writable, unmounted disk of at least 60 GB.
   You can [join Wi-Fi](docs/installer.md#wi-fi-during-installation) and
@@ -78,7 +82,9 @@ nix shell github:mavericm1/t3os-nixed#portable
 | [Prepare signed deployments](docs/signed-deployments.md) | `nix run .#fleet -- setup-signing atlas --repo example-org/my-fleet` |
 | [Preview an approval](docs/signed-deployments.md#approve-a-merged-change) after setup | `nix run .#fleet -- approve atlas --preview` or `nix run .#fleet -- approve --all --preview` |
 | [Check for approved updates now](docs/deployment.md#check-now-from-a-workstation) | `nix run .#fleet -- check-now atlas` or `nix run .#fleet -- check-now --all` |
-| Build the live USB image | `nix build .#iso --out-link result-iso` |
+| Write a bootable USB stick on Linux | `nix run .#manage -- --usb` |
+| Update a stick and keep its installer profile | `nix run .#manage -- --update-usb` |
+| Build the generic ISO for a VM or other writer | `nix build .#iso --out-link result-iso` |
 | Launch TigerVNC Viewer or Moonlight | `nix run .#vncviewer` or `nix run .#moonlight` |
 | List Linux display adapters and test VA-API encoding | `nix run .#hardware -- --check` |
 | Test an encrypted offline install in a disposable UEFI VM | `nix run .#test-iso -- --personalized --scsi --tailscale` |

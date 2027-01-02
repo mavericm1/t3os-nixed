@@ -1,7 +1,20 @@
 # Prepare a private installer
 
-Start from the [generic USB image](installer.md). Use a trusted workstation
-and a private directory **outside Git**. Run the menu as your regular user.
+Use a trusted workstation and run the menu as your regular user.
+
+On Linux, **ISO → Write USB** asks the same setup questions and streams
+the result to a stick. **ISO → Update USB** keeps the injected settings and
+encrypted credentials on an existing stick when you change its base. See
+[writing, updating and recovering a USB stick](installer.md#write-or-update-a-usb-stick-on-linux).
+You can start either wizard directly from this checkout.
+
+```sh
+nix run .#manage -- --usb
+nix run .#manage -- --update-usb
+```
+
+To save a private ISO file instead, start from a [generic image](installer.md#download-or-build-the-iso).
+Choose a private directory **outside Git**.
 
 ```sh
 nix run github:mavericm1/t3os-nixed#manage
@@ -21,9 +34,10 @@ fingerprint and choose whether to add another key. Never paste a private key.
 
 ## Preset Wi-Fi
 
-In **ISO → Customize**, use a generic image that supports Wi-Fi presets.
-Leave the base path blank to build one from the current flake. A generic
-image that only offers the manual Wi-Fi picker is too old for presets.
+In **ISO → Customize** or **ISO → Write USB**, use a generic image that
+supports Wi-Fi presets. To build one from the current flake, leave the
+base path blank in **Customize** or choose **Build** in **Write USB**.
+An image that only offers the manual Wi-Fi picker is too old for presets.
 
 1. Choose **Yes** at **Include a Wi-Fi network in the encrypted USB profile?**
    You can leave the fleet and GitHub settings blank.
@@ -42,9 +56,9 @@ You can preset one network per image. For **Personal**, enter 8–63 printable
 ASCII characters or a 64-digit hexadecimal key. The builder doesn't support
 enterprise authentication.
 
-**Refresh** keeps the preset and its USB passphrase. Use a compatible base
-when refreshing. To change the network or password, choose **Customize**
-and create a new private image.
+**Refresh** and **Update USB** keep the preset and its USB passphrase.
+To change the network or password, start from a generic base in **Customize**
+or **Write USB** and enter new settings.
 
 ## Update an existing private ISO
 
@@ -117,7 +131,8 @@ Only the generic system goes through a Nix build. The local tool checks the
 base profile, adds the new profile with `xorriso`, preserves boot metadata,
 writes a mode `0600` image outside the Nix store and prints its SHA-256.
 Keep this copy private. Do not publish it in a release or use it as a flake
-input. Flash the **complete** private ISO with a raw USB image writer.
+input. On Linux, select the **complete** private ISO in **Write USB → File**.
+You can also use a raw USB image writer.
 
 ## What the installer asks
 

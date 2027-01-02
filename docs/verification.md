@@ -14,6 +14,7 @@ nix build --no-link .#test-spaces
 nix run .#test-iso
 nix run .#test-iso -- --wifi
 nix run .#test-iso -- --personalized --wifi
+nix run .#test-iso -- --write-usb /path/to/older-generic.iso --wifi --tailscale
 nix run .#test-iso -- --tailscale
 nix run .#test-iso -- --personalized --tailscale
 nix run .#test-iso -- --personalized --scsi --tailscale
@@ -137,6 +138,15 @@ nix run .#test-iso -- --stream
   the next boot. It checks all three encrypted volumes, the generated LUKS
   UUIDs, role-specific credential files and a local `gh` invocation. No
   GitHub token or live tailnet is required.
+* `--write-usb PREVIOUS_ISO` runs the management wizard in an additional
+  offline guest. Supply a previous generic T3OS Nixed ISO with Wi-Fi preset
+  support when using `--wifi`. The guest tests mounted-drive refusal and
+  cancellation, then writes an 8 GiB emulated USB stick using the older
+  base. It updates that stick with the current base and compares the
+  encrypted profile and new system contents before booting the written
+  media through the full personalized installation test. Allow an additional
+  11 GiB for the two generic inputs and the written portion of the virtual
+  stick. No physical drive or host sudo access is needed.
 * `--stream` runs [TigerVNC Viewer and Moonlight](../tests/streaming.py)
   on independent displays inside the guest. A [client network namespace](../tests/stream-network.sh)
   simulates a late `tailscale0` join and an untrusted LAN. The clients

@@ -29,6 +29,8 @@ in
       mediaTools
       ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
         (import ./hardware-tool.nix { inherit pkgs; })
+        pkgs.systemd
+        pkgs.util-linux
       ]
       ++ [
         pkgs.dialog

@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -16,12 +15,11 @@ import github_access
 import hardware
 import install_profile as profile
 import wifi
+from disks import GIB, check_idle, contents, describe_disk, devices, ineligible
 from ui import UI, Cancelled
 
 ROOT = Path("/mnt")
-SYS_BLOCK = Path("/sys/dev/block")
 SOURCE = Path(__file__).resolve().parents[1]
-GIB = 1024**3
 ui = UI("T3OS Nixed  /  Install", console=True)
 
 
@@ -31,66 +29,6 @@ def run(*args, **kwargs):
 
 def output(*args):
     return run(*args, stdout=subprocess.PIPE).stdout.strip()
-
-
-def devices():
-    run("udevadm", "settle", "--timeout=15")
-    columns = (
-        "PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,HOTPLUG,MOUNTPOINTS,DISK-SEQ,MAJ:MIN,"
-        "FSTYPE,PTTYPE,PARTLABEL,PARTUUID,UUID"
-    )
-    return json.loads(output("lsblk", "--json", "--bytes", "--tree", "-o", columns))[
-        "blockdevices"
-    ]
-
-
-def ineligible(d):
-    if d["type"] != "disk" or not re.fullmatch(
-        r"/dev/(sd[a-z]+|vd[a-z]+|nvme\d+n\d+)", d["path"]
-    ):
-        return "not a supported whole disk"
-    # VirtIO SCSI may report no TRAN. Transport and hotplug describe how a
-    # device is attached, not whether it is safe to replace its contents.
-    if d["ro"]:
-        return "read-only"
-    if not d["disk-seq"]:
-        return "missing disk identity"
-    if d["size"] < 60_000_000_000:
-        return "smaller than 60 GB"
-    parts = d.get("children", [])
-    if any(p.get("type") != "part" or p.get("children") for p in parts):
-        return "in use by another block device"
-    if any(any(node["mountpoints"]) for node in [d, *parts]):
-        return "mounted or active swap"
-    return None
-
-
-def check_idle(disk):
-    for node in [disk, *disk.get("children", [])]:
-        if any((SYS_BLOCK / node["maj:min"] / "holders").iterdir()):
-            raise ValueError(f"{disk['path']} is in use by another block device")
-
-
-def describe_disk(disk):
-    fields = [
-        f"{disk['size'] / GIB:.1f} GiB",
-        disk["model"] or "Unknown model",
-        disk["serial"] or "No serial",
-    ]
-    if disk["tran"]:
-        fields.append(disk["tran"])
-    if disk["rm"]:
-        fields.append("removable")
-    if disk["hotplug"]:
-        fields.append("hotplug")
-    return "  ".join("".join(c for c in field if c.isprintable()) for field in fields)
-
-
-def contents(disk):
-    count = len(disk.get("children", []))
-    if count:
-        return f"{count} partition{'s' if count != 1 else ''}"
-    return disk.get("fstype") or disk.get("pttype") or "no partitions detected"
 
 
 def select_disk():

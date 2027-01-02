@@ -122,6 +122,132 @@ def private_image(iso, username, tailscale, unlock, wifi):
     return Path("t3os-nixed-private.iso").resolve(strict=True)
 
 
+def write_stick(iso, previous, firmware, username, tailscale, unlock, wifi):
+    """Run the packaged writer inside a guest with only a disposable USB disk."""
+    Path("bases").mkdir()
+    shutil.copyfile(previous, "bases/previous.iso")
+    shutil.copyfile(iso, "bases/new.iso")
+    with Path("stick.img").open("xb") as stick:
+        stick.truncate(8 * 1024**3)
+    with boot(
+        firmware,
+        "-nic",
+        "none",
+        "-drive",
+        f"if=none,id=live,media=cdrom,format=raw,readonly=on,file={iso}",
+        "-device",
+        "ide-cd,bus=ide.1,drive=live,bootindex=1",
+        "-virtfs",
+        "local,path=bases,mount_tag=bases,security_model=none,readonly=on",
+        "-device",
+        "qemu-xhci",
+        "-drive",
+        "if=none,id=stick,file=stick.img,format=raw",
+        "-device",
+        "usb-storage,drive=stick,removable=on,serial=T3OS-TEST",
+    ) as console:
+        console.expect_exact("t3os-live login: nixos")
+        console.expect_exact("]$")
+        console.sendline(
+            "stty cols 160; writer=(/nix/store/*-t3os-manage/bin/t3os-manage); "
+            'test "$(lsblk -dno SERIAL /dev/sda)" = T3OS-TEST && '
+            "mkdir bases && sudo mount -t 9p -o ro,trans=virtio,version=9p2000.L bases bases && "
+            "printf 'label: gpt\\nsize=64M\\n' | sudo sfdisk --quiet /dev/sda && "
+            "sudo udevadm settle && sudo mkfs.ext4 -q /dev/sda1 && "
+            'sudo mount -t ext4 /dev/sda1 /mnt && "$writer" --usb --console'
+        )
+        if console.expect_exact(["mounted or active swap", "]$"]):
+            raise RuntimeError(f"USB writer setup failed: {console.before[-500:]}")
+        console.expect_exact("]$")
+        console.sendline(
+            "sudo umount /mnt && before=$(sudo head -c 68M /dev/sda | sha256sum) && "
+            '"$writer" --usb --console'
+        )
+
+        def answer(prompt, reply):
+            if console.expect_exact([prompt, "USB setup stopped.", "Traceback", "]$"]):
+                raise RuntimeError(f"USB wizard stopped before {prompt}")
+            console.sendline(reply)
+
+        def select(filename):
+            answer("1. /dev/sda", "1")
+            answer("3. Use a local", "3")
+            answer("Path to the complete ISO", f"bases/{filename}.iso")
+
+        def write():
+            answer("Type 'ERASE /dev/sda'", "ERASE /dev/sda")
+            if console.expect_exact(
+                [
+                    "Verified the bootable installer and profile",
+                    "USB setup stopped.",
+                    "Traceback",
+                    "]$",
+                ],
+                timeout=600,
+            ):
+                raise RuntimeError(f"USB write failed: {console.before[-900:]}")
+            console.expect_exact("]$")
+
+        select("previous")
+        answer("Personalize this USB", "n")
+        answer("Type 'ERASE /dev/sda'", "cancel")
+        console.expect_exact("USB stick untouched")
+        console.expect_exact("]$")
+        console.sendline(
+            'test "$before" = "$(sudo head -c 68M /dev/sda | sha256sum)" && '
+            '"$writer" --usb --console'
+        )
+        select("previous")
+        answer("Personalize this USB", "y")
+        answer("Your login username", username)
+        answer("Fleet hostname", "atlas")
+        answer("Fleet GitHub repository URL", "example/fleet")
+        answer("Paste an ssh-ed25519", Path("testkey.pub").read_text().strip())
+        answer("Add another public key?", "n")
+        answer("Suggest LUKS2", "y")
+        answer("Suggest joining the tailnet", "y" if tailscale else "n")
+        answer("Add GitHub access", "y")
+        answer("Use one token", "2")
+        answer("GitHub token for enrollment and agents:", secrets.token_hex(22))
+        answer("Include a Wi-Fi network", "y" if wifi else "n")
+        if wifi:
+            answer("Wi-Fi network name", "Test:T3 Wi-Fi")
+            answer("WPA2 or WPA3 password", "1")
+            answer("Wi-Fi password:", wifi)
+            answer("Confirm Wi-Fi password:", wifi)
+            answer("Is this a hidden network?", "n")
+        answer("Use these settings?", "y")
+        answer("Enter passphrase", unlock)
+        answer("Confirm passphrase", unlock)
+        write()
+        print(
+            "Mounted stick refused, cancellation preserved data and encrypted write passed",
+            flush=True,
+        )
+        console.sendline(
+            "sudo mount -t iso9660 -o ro /dev/sda /mnt && "
+            "grep -aq '^age-encryption.org/v1' /mnt/t3os-profile && "
+            "saved=$(sha256sum /mnt/t3os-profile) && sudo umount /mnt && "
+            '"$writer" --update-usb --console'
+        )
+        select("new")
+        write()
+        console.sendline(
+            "sudo mount -t iso9660 -o ro /dev/sda /mnt && "
+            'test "$saved" = "$(sha256sum /mnt/t3os-profile)" && '
+            "cmp /mnt/nix-store.squashfs /iso/nix-store.squashfs && "
+            "sudo umount /mnt && test ! -e t3os-nixed-private.iso && "
+            'echo update-"passed" && sudo poweroff'
+        )
+        if console.expect_exact(["update-passed", "]$"], timeout=300):
+            raise RuntimeError(
+                "USB update did not keep the profile and replace the base"
+            )
+        console.expect(pexpect.EOF, timeout=120)
+    print("New installer verified with byte-identical encrypted profile", flush=True)
+    return Path("stick.img").resolve(strict=True)
+
+
 def access_point(secret, *, dhcp):
     # Two simulated radios, with no access to the host's network or hardware.
     # The simulated router and client run in the same isolated VM. Permit
@@ -858,6 +984,12 @@ def main():
         help="create a private ISO and use the full-screen LUKS2 and GitHub setup",
     )
     parser.add_argument(
+        "--write-usb",
+        type=Path,
+        metavar="PREVIOUS_ISO",
+        help="write a personal USB from a previous generic ISO, update it and boot it",
+    )
+    parser.add_argument(
         "--wifi", action="store_true", help="join and save a simulated Wi-Fi network"
     )
     parser.add_argument(
@@ -869,6 +1001,13 @@ def main():
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
         raise SystemExit("This x86_64-linux test needs access to /dev/kvm.")
     iso, firmware = args.iso.resolve(strict=True), args.firmware.resolve(strict=True)
+    if args.write_usb:
+        if args.scsi or not args.write_usb.is_file():
+            parser.error(
+                "--write-usb needs a regular base ISO and USB boot (omit --scsi)"
+            )
+        args.write_usb = args.write_usb.resolve(strict=True)
+        args.personalized = True
     if not iso.is_file() or "," in str(iso):
         raise SystemExit("Pass a regular ISO file at a path without commas.")
     with tempfile.TemporaryDirectory(prefix="t3os-vm-") as work:
@@ -895,7 +1034,19 @@ def main():
         if args.personalized:
             if wifi:
                 wifi = f" T3:{wifi}! "
-            iso = private_image(iso, username, args.tailscale, unlock, wifi)
+            if args.write_usb:
+                iso = write_stick(
+                    iso,
+                    args.write_usb,
+                    firmware,
+                    username,
+                    args.tailscale,
+                    unlock,
+                    wifi,
+                )
+                shutil.copyfile(firmware / "OVMF_VARS.fd", "vars")
+            else:
+                iso = private_image(iso, username, args.tailscale, unlock, wifi)
         fingerprint = install(
             iso,
             firmware,

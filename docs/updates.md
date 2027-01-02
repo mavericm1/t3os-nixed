@@ -50,12 +50,81 @@ to catch up.
 
 For a fleet pin, use a reviewed host or role module. For example, set
 `t3os.server.version = "0.1.18";` on a canary before changing `common.nix`.
-The managed wrapper follows that policy, including manual updates. A changed
-unit can restart during NixOS activation. Plan a maintenance window.
+The managed wrapper follows that policy, including manual updates.
 The wrapper does not pass `--allow-downgrade`. Rolling back a NixOS generation
 cannot undo T3 Code database migrations. The upstream runtime, user data and
 launcher remain user-owned. The pin controls the managed workflow.
 A user can still run a separately downloaded executable.
+
+### Automatic T3 Code updates
+
+On a host with the managed server enabled, the deployment timer,
+**Fleet → Check now** and **Host → Deployments → Check** all run the
+same check. In both `automatic` and `next-boot` mode, a successful check
+also runs `t3os-update.service`. This includes an unchanged OS revision,
+a pending reboot and a check that is still waiting for an SSH signature.
+A failed OS check skips this step. Manual deployment mode and portable
+profiles have no automatic application checks.
+
+The installed host policy controls the update. To opt out on one host,
+set `t3os.server.autoUpdate = false;` in its reviewed Nix module. Use
+`common.nix` for fleet-wide changes. To follow the stable channel, keep
+the default settings shown below.
+
+```nix
+t3os.server = {
+  autoUpdate = true;
+  version = null; # stable, or set an exact version such as "0.1.18"
+};
+```
+
+Systemd runs the native updater as the managed account with no deployment
+credential or interactive restart prompt. Checks share one systemd job.
+Stable releases come from upstream independently of OS approvals. A pin
+limits updates to that release. A new pin staged for the next boot takes
+effect when the host boots that generation.
+
+The CLI can update while the server stays on its current version. When
+the installed version is newer, the check looks for activity twice, three
+seconds apart. **Any of the following defers the restart.**
+
+* A live or connecting client on the managed loopback port, including
+  an idle browser tab with an open socket, or an open T3 terminal.
+* Queued, starting, running or waiting work in any project, including
+  agent turns, input and approval requests, parked workers, provider
+  background tasks, unfinished workflows, thread handoffs and queued
+  settle scripts. Disconnecting a browser leaves these active.
+* Missing or inconsistent server, process, socket or work data. An
+  unsupported T3 Code database schema can require a manual restart.
+
+T3 Code tracks [connected clients](https://github.com/pingdotgg/t3code/blob/05565107229ae43017a12f14cdb3efe22280bfb9/apps/server/src/auth/SessionStore.ts#L571)
+in the server process. A separate `t3 auth session list` command cannot
+confirm the server is idle. The check matches [runtime metadata](https://github.com/pingdotgg/t3code/blob/05565107229ae43017a12f14cdb3efe22280bfb9/apps/server/src/serverRuntimeState.ts)
+to the user service's PID and port. It checks Linux sockets and reads the
+live [T3 orchestration state](https://github.com/pingdotgg/t3code/blob/05565107229ae43017a12f14cdb3efe22280bfb9/apps/server/src/orchestration-v2/ProjectionStore.ts)
+from `~/.t3/userdata/statev2.sqlite` in read-only mode. Saved logins and
+completed history alone do not indicate activity. The check ignores stale
+thread records after deletion and unfinished nodes and tool calls from
+explicitly rolled-back runs. It still checks shared provider sessions,
+queued effects and workflows independently.
+
+The check cannot see work held solely in server memory. New work can also
+arrive between the last check and systemd stopping the server. For hosts
+that require an operator-controlled maintenance window, disable automatic
+T3 Code updates.
+
+Later checks compare the serving version with the launcher again, even
+after a manual CLI update. They can apply an already installed version
+without contacting the release server. The check leaves a stopped service
+alone. After a restart it allows up to two minutes to verify a new active
+process, the expected version and HTTP 200 from the loopback UI. Application
+errors appear in `journalctl -u t3os-update.service` and do not roll back
+an approved OS deployment.
+
+Changing the user unit during a live NixOS switch no longer restarts it
+automatically. For a port change, or to pick up a changed pin with automatic
+updates off, plan a manual restart or reboot. The explicit `--restart`
+command above still interrupts sessions immediately.
 
 ## T3OS Nixed distribution
 

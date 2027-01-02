@@ -19,6 +19,10 @@ pkgs.testers.runNixOSTest {
     t3os = {
       enable = true;
       server.enable = false;
+      agentInstructionFiles = [
+        (builtins.toFile "fleet.md" "Fleet instruction for the test VM.")
+        (builtins.toFile "spaces-vm.md" "Host instruction for the test VM.")
+      ];
       streaming = {
         enable = true;
         autoStart = true;
@@ -77,6 +81,19 @@ pkgs.testers.runNixOSTest {
 
     def agent_json(cmd: str):
         return json.loads(agent(cmd))
+
+    with subtest("The managed guide and all protected home links agree"):
+        agent("""
+            set -eu
+            guide=/etc/t3os/AGENTS.md
+            grep -Fx 'Fleet instruction for the test VM.' "$guide"
+            grep -Fx 'Host instruction for the test VM.' "$guide"
+            for file in ~/AGENTS.md ~/.codex/AGENTS{,.override}.md ~/.claude/CLAUDE.md ~/.config/opencode/AGENTS.md; do
+                test "$(readlink "$file")" = "$guide"
+                test ! -w "$file"
+            done
+            t3os guide | cmp - "$guide"
+        """)
 
     def tcp_listeners() -> set[str]:
         out = machine.succeed("ss -Htlpn")

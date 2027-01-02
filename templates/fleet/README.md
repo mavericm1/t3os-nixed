@@ -66,6 +66,23 @@ covers the selected hosts without per-host sudo passwords.
 For a later [deployment check](https://github.com/mavericm1/t3os-nixed/blob/main/docs/deployment.md#check-now-from-a-workstation),
 run `t3os-fleet check-now atlas` or `t3os-fleet check-now --all`.
 
+## Agent instructions
+
+Operators can add `instructions/fleet.md` for all hosts and
+`instructions/hosts/atlas.md` for just `atlas`. Use the directory name from
+`hosts/` for each machine. Both Markdown files are optional. Keep secrets out.
+Stage new files with Git, then preview the OS guide followed by the shared
+and host instructions.
+
+```sh
+nix eval --raw --apply builtins.readFile \
+  '.#nixosConfigurations.atlas.config.environment.etc."t3os/AGENTS.md".source'
+```
+
+Review and deploy edits or deletions like other fleet changes. On activation,
+the managed home links and `t3os guide` update together. The next OS input
+update keeps your files and refreshes the underlying T3OS guide.
+
 ## Self-enrollment
 
 On a new machine installed with this repository URL, the agent can run

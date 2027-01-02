@@ -26,8 +26,8 @@ import proposals
 import secret_files
 import signing
 import signing_setup
-import updates
 import update_fleet
+import updates
 
 REAL_NIX = os.getenv("T3OS_TEST_NIX") == "1"
 REPO = "test-owner/fleet"
@@ -503,6 +503,70 @@ class Fleet(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0, bad)
             self.assertIn("Unsupported fleet settings", result.stderr)
+
+    @unittest.skipUnless(REAL_NIX, "requires Nix")
+    def test_operator_instructions_follow_fleet_and_host_changes(self):
+        def guides():
+            return json.loads(
+                output(
+                    "nix",
+                    "eval",
+                    "--offline",
+                    "--json",
+                    ".#nixosConfigurations",
+                    "--apply",
+                    'builtins.mapAttrs (_: h: builtins.readFile h.config.environment.etc."t3os/AGENTS.md".source)',
+                )
+            )
+
+        self.machine(Path("hosts/atlas"))
+        self.machine(Path("hosts/umbra"))
+        shared = Path("instructions/fleet.md")
+        local = Path("instructions/hosts/atlas.md")
+        local.parent.mkdir(parents=True, exist_ok=True)
+        shared.write_text("## Fleet\n\nUse `$HOME` and `${project}`.")
+        local.write_text("## Atlas\n\nReserve GPU 0.\n")
+        commit("Add operator instructions")
+        upstream = Path("t3os-nixed/nix/tools/AGENTS.md")
+        base = upstream.read_text()
+        fleet = base + "\n" + shared.read_text() + "\n"
+        expected = {"atlas": fleet + "\n" + local.read_text(), "umbra": fleet}
+        self.assertEqual(guides(), expected)
+        if os.getenv("T3OS_TEST_BUILD") == "1":
+            for name, guide in expected.items():
+                system = output(
+                    "nix",
+                    "build",
+                    "--no-link",
+                    "--print-out-paths",
+                    "--no-update-lock-file",
+                    f".#nixosConfigurations.{name}.config.system.build.toplevel",
+                )
+                self.assertEqual(Path(system, "etc/t3os/AGENTS.md").read_text(), guide)
+
+        before = fleet_review.inventory(".")
+        local.write_text("## Atlas\n\nReserve GPU 1.\n")
+        commit("Change only the Atlas instructions")
+        jobs, _ = fleet_review.plan(before, fleet_review.inventory("."))
+        self.assertEqual([job["host"] for job in jobs], ["atlas"])
+
+        upstream.write_text("# Updated OS guide")
+        Path("instructions/hosts/umbra.md").write_text("  \n")
+        commit("Refresh the OS guide and leave Umbra's file blank")
+        fleet = "# Updated OS guide\n\n" + shared.read_text() + "\n"
+        self.assertEqual(
+            guides(), {"atlas": fleet + "\n" + local.read_text(), "umbra": fleet}
+        )
+
+        shared.unlink()
+        commit("Remove fleet instructions")
+        self.assertEqual(
+            guides(),
+            {
+                "atlas": "# Updated OS guide\n\n" + local.read_text(),
+                "umbra": "# Updated OS guide",
+            },
+        )
 
     def test_long_update_report(self):
         for prefix in ("Heading", "<pre>diff", "<pre>diff</pre>"):
@@ -988,8 +1052,11 @@ class Fleet(unittest.TestCase):
 
     def test_frozen_files_and_git_history(self):
         proposals.checkout(REPO, "main", "limits", scope="settings")
+        parent = self.base
         for name in (
             "AGENTS.md",
+            "instructions/fleet.md",
+            "instructions/hosts/atlas.md",
             "scripts/configure.sh",
             "hosts/atlas/preferences.json",
             "settings/hosts/atlas.nix",
@@ -1004,9 +1071,9 @@ class Fleet(unittest.TestCase):
             path.write_text("changed")
             head = commit("Attempt to change a frozen file")
             with self.assertRaisesRegex(ValueError, "Protected fleet file"):
-                proposals.validate_history(self.base, head)
+                proposals.validate_history(parent, head)
             path.unlink()
-            commit("Undo")
+            parent = commit("Undo")
         Path("settings/fleet.json").write_text('{"tcpPorts":[443]}\n')
         commit("A valid final diff cannot hide a previous protected change")
         with self.assertRaisesRegex(ValueError, "Protected fleet file"):

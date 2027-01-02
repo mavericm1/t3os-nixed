@@ -8,6 +8,7 @@ nix flake check --all-systems --no-build --no-update-lock-file \
   --option allow-import-from-derivation false
 nix run .#test-fleet
 T3OS_TEST_BUILD=1 nix run .#test-fleet -- Fleet.test_review_real_host_diff
+T3OS_TEST_BUILD=1 nix run .#test-fleet -- Fleet.test_operator_instructions_follow_fleet_and_host_changes
 nix build --no-link .#test-deployment
 nix build --no-link .#test-spaces
 nix run .#test-iso
@@ -39,7 +40,9 @@ nix run .#test-iso -- --stream
   Git input and a lockfile-only update. GitHub and remote record reads are
   simulated. No real pull request or login is needed. The optional
   `T3OS_TEST_BUILD=1` run executes the CI planner and builds and compares
-  both systems for a single changed host in a two-host fleet.
+  both systems for a single changed host in a two-host fleet. The guide
+  test covers OS updates, shared Markdown, host isolation and deletions.
+  With `T3OS_TEST_BUILD=1` it also checks both hosts' built guides.
 * [Deployment tests](../tests/test_deployment.py) check the approval
   rules with simulated API responses and fetch a real temporary Git tree.
   They exercise moved branches, withdrawn reviews, failed checks, token
@@ -63,7 +66,8 @@ nix run .#test-iso -- --stream
   survive. After reboot, the test advances the guest clock to verify that
   an unreferenced store path survives day 14 and is collected on day 15.
 * The [per-agent spaces and `/tmp` cleanup VM](../tests/spaces.nix)
-  (`nix build --no-link .#test-spaces`) exercises socket activation of
+  (`nix build --no-link .#test-spaces`) checks that `t3os guide` and all
+  five protected home links show the combined instructions. It exercises socket activation of
   `t3os-spaced` as the unprivileged agent, two concurrent isolated Xvnc +
   Openbox displays with negative `Xauthority` checks and zero new TCP
   listeners, per-space and aggregate cgroup memory/swap/task limits,

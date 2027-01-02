@@ -3,7 +3,12 @@ case $0 in
   */*) export PATH="${0%/*}:$PATH" ;;
 esac
 case ${1:-help} in
-  guide) cat "$guide" ;;
+  guide)
+    if [[ -f /etc/t3os/AGENTS.md ]]; then
+      guide=/etc/t3os/AGENTS.md
+    fi
+    cat "$guide"
+    ;;
   doctor)
     failed=0
     for cmd in nix t3os-fleet codex opencode git gh jq rg fd tmux python3 uv node pnpm; do

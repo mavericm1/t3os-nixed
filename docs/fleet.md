@@ -85,6 +85,8 @@ The starter uses the following structure.
 flake.nix                         automatic inventory and OS input
 flake.lock                        selected OS and transitive input revisions
 common.nix                        shared operator policy
+instructions/fleet.md             optional agent instructions for every machine
+instructions/hosts/atlas.md       optional agent instructions for atlas only
 hosts/atlas/enrollment.json       machine data for self-enrolled hosts
 hosts/atlas/default.nix           host policy and imports, optional with enrollment.json
 hosts/atlas/hardware-configuration.nix
@@ -120,6 +122,43 @@ declare the same IDs. The standalone host module leaves UID allocation to
 the host. An update does not migrate older accounts or change the ownership
 of their files. Check `id -u` and `id -u agent` before moving files or
 sharing storage between machines installed with different versions.
+
+## Agent instructions
+
+Edit ordinary Markdown in your **private fleet checkout**. Each host reads
+the T3OS guide from the pinned OS revision, then `instructions/fleet.md`,
+then `instructions/hosts/<hostname>.md`. Use the inventory name, for example
+`atlas` for `hosts/atlas/`. Missing or blank files add nothing. Either file
+can be used alone. Keep the shared rules and host notes consistent.
+
+For example, start with two new files and preview the combined guide.
+
+```sh
+mkdir -p instructions/hosts
+printf '## Fleet\n\nRecord test results in every pull request.\n' > instructions/fleet.md
+printf '## Atlas\n\nReserve GPU 0 for the desktop.\n' > instructions/hosts/atlas.md
+git add -- instructions/fleet.md instructions/hosts/atlas.md
+nix eval --raw --apply builtins.readFile \
+  '.#nixosConfigurations.atlas.config.environment.etc."t3os/AGENTS.md".source'
+```
+
+Stage new files before previewing so the Git flake can see them. Keep
+`instructions/` operator-owned. Agents cannot propose changes there through
+the fleet helper. Anyone with repository or Nix store access may read these
+files, so keep credentials and private keys out.
+
+Review, merge and [deploy](deployment.md) the fleet change as usual. On
+activation, `t3os guide` and all five managed home links use the new
+`/etc/t3os/AGENTS.md`. Start a fresh session for agents that cache instructions.
+To remove a section, delete its file and deploy the change. A system rollback
+restores the previous guide along with the rest of that generation.
+
+Existing starter fleets pick this up once their [OS input](updates.md)
+includes the feature. No template replacement is needed. `mkFleet` looks for
+`instructions/` beside the first path named `common.nix` in `common`.
+For a custom layout, pass `instructionsDir = ./my-instructions;` to
+`mkFleet`, or set it to `null` to disable discovery. Standalone NixOS
+hosts can set `t3os.agentInstructionFiles` to an ordered list of paths.
 
 ## Protect the repository before granting agent access
 

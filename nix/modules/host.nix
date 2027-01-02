@@ -14,6 +14,10 @@ let
   # lets the account create, edit and delete its own files alongside them.
   protectedDir = path: "d ${home}${path} 1770 root t3os-agent -";
   instruction = path: "L+ ${home}/${path} - root root - /etc/t3os/AGENTS.md";
+  baseGuide = ../tools/AGENTS.md;
+  additions = builtins.filter (text: lib.trim text != "") (
+    map builtins.readFile cfg.agentInstructionFiles
+  );
 in
 {
   options.t3os = {
@@ -27,6 +31,11 @@ in
       type = lib.types.listOf lib.types.package;
       default = [ ];
       description = "Additional packages for the agent account, e.g. pkgs.claude-code.";
+    };
+    agentInstructionFiles = lib.mkOption {
+      type = lib.types.listOf lib.types.path;
+      default = [ ];
+      description = "Operator Markdown files to append to the managed T3OS instructions, in order.";
     };
     fleet = {
       repository = lib.mkOption {
@@ -101,7 +110,16 @@ in
       packages = [ tools.portable ] ++ cfg.extraPackages;
     };
 
-    environment.etc."t3os/AGENTS.md".source = ../tools/AGENTS.md;
+    environment.etc."t3os/AGENTS.md".source =
+      if additions == [ ] then
+        baseGuide
+      else
+        builtins.toFile "AGENTS.md" (
+          lib.concatMapStringsSep "\n\n" (lib.removeSuffix "\n") (
+            [ (builtins.readFile baseGuide) ] ++ additions
+          )
+          + "\n"
+        );
     environment.etc."t3os/agent".text = cfg.user + "\n";
     environment.etc."t3os/fleet.json" = lib.mkIf (cfg.fleet.repository != null) {
       text = builtins.toJSON cfg.fleet;

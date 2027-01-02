@@ -24,6 +24,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Enforce the base revision's policy on every proposed commit
         env:
           HEAD: ${{ github.event.pull_request.head.sha }}
@@ -35,7 +36,6 @@ jobs:
             git show "$BASE:.github/$script.py" > "$RUNNER_TEMP/$script.py"
           done
           python3 -Es "$RUNNER_TEMP/agent_policy.py"
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - id: plan
         name: Evaluate every host and summarize changed configurations
         run: python3 -Es "$RUNNER_TEMP/fleet_review.py" plan

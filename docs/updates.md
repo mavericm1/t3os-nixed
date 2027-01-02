@@ -68,13 +68,40 @@ because upstream can move between the two commands.
 
 New fleets include [scheduled updates](../templates/fleet/README.md#scheduled-input-updates).
 Existing fleets retain their own CI when they update the OS. To opt in,
-first bring [fleet evaluation](deployment.md) up to date. Review and copy
-`.github/fleet_review.py`, `.github/update_fleet.py` and
-`.github/workflows/update-fleet.yml` from [the template](../templates/fleet/)
-into the same paths on the fleet default branch. Preserve local policies.
+first bring [fleet evaluation](deployment.md) up to date. Review the
+[template](../templates/fleet/) changes to `.github/agent_policy.py`,
+`.github/fleet_review.py`, `.github/update_fleet.py` and the workflows
+`evaluate.yml` and `update-fleet.yml` in `.github/workflows/`. Adopt them
+together on the fleet default branch, preserving local policies.
 Configure PR permissions as described in the template README and dispatch
 the workflow once to verify it. This schedule is independent of the OS
 repository's own lockfile updates.
+
+### Keep the fleet README current
+
+**Update fleet inputs** reads the guide from `templates/fleet/README.md`
+in the proposed, locked T3OS revision. It copies only the section between
+these two comments into the fleet's `README.md`.
+
+```markdown
+<!-- BEGIN T3OS FLEET GUIDE -->
+
+Shared operator guide from T3OS
+
+<!-- END T3OS FLEET GUIDE -->
+```
+
+New fleets include the markers. For an existing fleet, adopt the workflow
+and policy changes above and wrap the shared guide once. Move local notes,
+host-specific rollout steps and contact details outside the markers first.
+Everything inside them is replaced on the next refresh. To opt out, remove
+both comments. An unmarked OS template leaves the fleet README unchanged.
+Incomplete or duplicate markers stop the update for review.
+
+The scheduled and manually dispatched workflow can catch up a stale guide
+even when the lock is current. Review the diff before merging. A lock-only
+agent proposal still cannot edit the README. Use a dedicated updater identity
+outside `T3OS_AGENT_LOGINS` so the scheduled job can propose the verified guide.
 
 ### Operator-initiated updates
 

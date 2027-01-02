@@ -26,6 +26,58 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True)
 
 
+def pinned_readme():
+    # Resolve the exact locked input, even if the upstream branch has advanced.
+    archive = json.loads(
+        subprocess.check_output(
+            [
+                "nix",
+                "flake",
+                "archive",
+                "--json",
+                "--no-update-lock-file",
+                "--option",
+                "accept-flake-config",
+                "false",
+                "--option",
+                "allow-import-from-derivation",
+                "false",
+            ]
+        )
+    )
+    source = Path(archive["inputs"]["t3os"]["path"])
+    guide = source / "templates/fleet/README.md"
+    if not guide.resolve().is_relative_to(source) or not guide.is_file():
+        raise ValueError("Expected templates/fleet/README.md inside the locked OS.")
+    return guide.read_bytes()
+
+
+def guide_bounds(text):
+    begin = b"<!-- BEGIN T3OS FLEET GUIDE -->"
+    end = b"<!-- END T3OS FLEET GUIDE -->"
+    if begin not in text and end not in text:
+        return None
+    if text.count(begin) != 1 or text.count(end) != 1:
+        raise ValueError("Expected one pair of T3OS fleet guide markers in README.md.")
+    start, stop = text.index(begin) + len(begin), text.index(end)
+    if not text[start:stop].strip():
+        raise ValueError("Empty or reversed T3OS fleet guide in README.md.")
+    return start, stop
+
+
+def synced_readme(local):
+    # Keep operator text byte-for-byte, including its original line endings.
+    bounds = guide_bounds(local)
+    if not bounds:
+        return local
+    upstream = pinned_readme()
+    section = guide_bounds(upstream)
+    if not section:  # OS revisions before managed README sections.
+        return local
+    start, stop = bounds
+    return local[:start] + upstream[section[0] : section[1]] + local[stop:]
+
+
 def validate_public(name, files):
     if files.keys() != PUBLIC_FILES or not HOST.fullmatch(name):
         raise ValueError(
@@ -57,7 +109,7 @@ def validate_public(name, files):
     public_report(files["facter.json"])
 
 
-def check_history(parent, head, *, enrollment=None, refresh=False):
+def check_history(parent, head, *, enrollment=None, refresh=False, scheduled=False):
     """Validate each commit before any proposed Nix is evaluated."""
     rows = git("rev-list", "--reverse", "--parents", f"{parent}..{head}").splitlines()
     if enrollment and (
@@ -81,7 +133,7 @@ def check_history(parent, head, *, enrollment=None, refresh=False):
             host = Path(path).stem
             local = HOST.fullmatch(host) and path == f"settings/hosts/{host}.json"
             if not enrollment and not (
-                path == "flake.lock"
+                path == "flake.lock" or (scheduled and path == "README.md")
                 if refresh
                 else path == "settings/fleet.json" or local
             ):
@@ -127,6 +179,25 @@ def check_history(parent, head, *, enrollment=None, refresh=False):
 
             if source(parent) != source(commit):
                 raise ValueError("A refresh cannot change the configured OS input.")
+            if "README.md" in paths:
+                if len(rows) != 1:
+                    raise ValueError(
+                        "A scheduled README.md refresh must use one commit."
+                    )
+
+                # CI has checked out the merge tree. Verify its pin before
+                # reading the template through Nix, after validating the paths.
+                def blob(rev, name):
+                    return subprocess.check_output(["git", "show", f"{rev}:{name}"])
+
+                if Path("flake.lock").read_bytes() != blob(commit, "flake.lock"):
+                    raise ValueError("Checked-out lock differs from the proposed pin.")
+                if blob(commit, "README.md") != synced_readme(
+                    blob(parent, "README.md")
+                ):
+                    raise ValueError(
+                        "README.md must match the pinned guide and preserve local notes."
+                    )
         parent = commit
     return settings
 
@@ -135,15 +206,17 @@ def check_request(base, head, branch, login, agents):
     if not isinstance(agents, list) or not all(isinstance(a, str) for a in agents):
         raise ValueError("T3OS_AGENT_LOGINS must be a JSON array of logins.")
     refresh = branch.startswith("t3os/refresh-lock-")
-    if not (
-        refresh
-        or branch.startswith("t3os/agent-")
-        or login.lower() in {a.lower() for a in agents}
-    ):
+    agent = login.lower() in {a.lower() for a in agents}
+    if not (refresh or branch.startswith("t3os/agent-") or agent):
         return
     match = re.fullmatch(r"t3os/agent-enroll-(.+)-[a-z0-9_]{8}", branch)
     hosts = check_history(
-        base, head, enrollment=match[1] if match else None, refresh=refresh
+        base,
+        head,
+        enrollment=match[1] if match else None,
+        refresh=refresh,
+        scheduled=not agent
+        and bool(re.fullmatch(r"t3os/refresh-lock-[0-9]+-[0-9]+", branch)),
     )
     for host in hosts:
         if not git("ls-tree", base, "--", f"hosts/{host}").startswith("040000 tree "):

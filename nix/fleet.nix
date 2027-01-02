@@ -3,6 +3,15 @@
   hosts,
   common ? [ ],
   specialArgs ? { },
+  # Existing fleets already pass ./common.nix. Discover their instructions
+  # without requiring a new fleet flake when the OS input is updated.
+  instructionsDir ?
+    let
+      file = nixpkgs.lib.findFirst (
+        entry: builtins.isPath entry && builtins.baseNameOf entry == "common.nix"
+      ) null common;
+    in
+    if file == null then null else builtins.dirOf file + "/instructions",
 }:
 # Inventory values are ordinary NixOS modules. Use imports for roles and hardware.
 builtins.mapAttrs (
@@ -15,6 +24,12 @@ builtins.mapAttrs (
       {
         networking.hostName = name;
         nixpkgs.hostPlatform = nixpkgs.lib.mkOptionDefault "x86_64-linux";
+        t3os.agentInstructionFiles = nixpkgs.lib.optionals (instructionsDir != null) (
+          builtins.filter builtins.pathExists [
+            (instructionsDir + "/fleet.md")
+            (instructionsDir + "/hosts/${name}.md")
+          ]
+        );
       }
       (
         { config, ... }:

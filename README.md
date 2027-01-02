@@ -148,6 +148,11 @@ Each host module supplies its hardware, boot loader, filesystems, initial
 The installer generates these files. The [fleet starter](templates/fleet/flake.nix) discovers host
 directories automatically.
 
+Operators can [extend the managed agent guide](docs/fleet.md#agent-instructions)
+in the private fleet. Put shared Markdown in `instructions/fleet.md` and
+machine-specific notes in `instructions/hosts/<hostname>.md`. Each deployment
+combines the pinned OS guide with the applicable files.
+
 | Output | What it changes |
 | --- | --- |
 | `packages.<system>.portable` | Commands on PATH. `nix profile add .#portable` makes the profile persistent for the current user. |

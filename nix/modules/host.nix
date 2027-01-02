@@ -63,7 +63,12 @@ in
       version = lib.mkOption {
         type = lib.types.nullOr (lib.types.strMatching "[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?");
         default = null;
-        description = "Exact upstream T3 CLI version, or null for stable at first install and operator-controlled updates.";
+        description = "Exact upstream T3 CLI version, or null to follow stable.";
+      };
+      autoUpdate = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Update T3 Code after successful fleet deployment checks and restart only when idle.";
       };
       port = lib.mkOption {
         type = lib.types.port;
@@ -127,7 +132,7 @@ in
     environment.etc."t3os/server.json" = lib.mkIf cfg.server.enable {
       text = builtins.toJSON {
         inherit (cfg) user;
-        inherit (cfg.server) port version;
+        inherit (cfg.server) port version autoUpdate;
       };
     };
     systemd.tmpfiles.rules =
@@ -152,6 +157,8 @@ in
     environment.localBinInPath = lib.mkIf cfg.server.enable true;
     systemd.user.services.t3os = lib.mkIf cfg.server.enable {
       description = "T3 Code for ${cfg.user}";
+      # A new pin or store path must not interrupt work during a live switch.
+      restartIfChanged = false;
       unitConfig.ConditionUser = cfg.user;
       wantedBy = [ "default.target" ];
       after = [ "systemd-tmpfiles-setup.service" ];

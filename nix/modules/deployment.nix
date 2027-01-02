@@ -8,6 +8,9 @@ let
   cfg = config.t3os.deployment;
   fleet = config.t3os.fleet;
   enabled = cfg.mode != "manual";
+  updateT3 = enabled && config.t3os.server.enable && config.t3os.server.autoUpdate;
+  agent = config.users.users.${config.t3os.user};
+  tools = import ../tools { inherit pkgs; };
   allowCheck = enabled && cfg.passwordlessCheck && config.security.sudo.enable;
   systemctl = "${config.systemd.package}/bin/systemctl";
   checkNow = pkgs.writeShellScript "t3os-check-now" ''
@@ -188,8 +191,29 @@ in
         ];
         onFailure = [ "t3os-deploy-verify.service" ];
         serviceConfig.ExecStart = "${program} pull";
+        # Include successful no-op pulls. Wait for the single systemd job, but
+        # never treat an application failure as an OS deployment failure.
+        serviceConfig.ExecStartPost = lib.mkIf updateT3 "-${systemctl} start t3os-update.service";
       }
     );
+    systemd.services.t3os-update = lib.mkIf updateT3 {
+      description = "Update the managed T3 Code installation and restart when idle";
+      path = [ config.systemd.package ];
+      environment = {
+        HOME = agent.home;
+        XDG_RUNTIME_DIR = "/run/user/${toString agent.uid}";
+        T3CODE_TELEMETRY_ENABLED = "false";
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        User = config.t3os.user;
+        WorkingDirectory = agent.home;
+        NoNewPrivileges = true;
+        UMask = "0077";
+        TimeoutStartSec = "20min";
+        ExecStart = "${pkgs.python3}/bin/python3 -Iu ${../deployment/update_t3.py} ${lib.getExe tools.installT3}";
+      };
+    };
     # A staged generation can itself turn automatic updates off. Keep the
     # boot verifier available in manual mode. It never fetches a revision.
     systemd.services.t3os-deploy-verify = lib.recursiveUpdate common {

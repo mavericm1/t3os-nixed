@@ -23,6 +23,11 @@ No mode automatically reboots a machine. A LUKS2 install needs a console
 unlock on every boot. The installer and the portable profile never start
 polling GitHub.
 
+Both polling modes also check for [T3 Code updates](updates.md#automatic-t3-code-updates)
+by default. This applies to the timer and **Fleet → Check now**. Even in
+`next-boot` mode, an idle T3 Code server can pick up a new version before
+the next boot. Set `t3os.server.autoUpdate = false;` to opt out.
+
 ## One-time setup for Atlas
 
 These steps configure **GitHub reviews**. For a personal fleet, use the
@@ -124,7 +129,7 @@ commands as the administrator on the host. You can also
 
 ```sh
 systemctl list-timers t3os-deploy.timer
-sudo journalctl -u t3os-deploy -u t3os-deploy-verify -n 50 --no-pager
+sudo journalctl -u t3os-deploy -u t3os-deploy-verify -u t3os-update -n 50 --no-pager
 ```
 
 The first completed transaction creates `status.json`. Check its `commit`
@@ -202,7 +207,8 @@ sudo systemctl start t3os-deploy.service
 ```
 
 A manually selected different system profile blocks further updates.
-Once a revision has been applied or rolled back, the timer skips that SHA.
+Once a revision has been applied or rolled back, the timer skips that SHA
+but still checks T3 Code and retries any deferred restart.
 For a safe initial rollout, put only one host in `automatic` mode. Check
 application behavior and remote connectivity before enabling more machines.
 

@@ -319,7 +319,8 @@ def deployments(ui):
     if action == "Check":
         if not ui.confirm(
             "Check for an update",
-            "Run the deployment service now? Automatic mode may switch the live system.",
+            "Run the deployment service now? Automatic mode may switch the live system. "
+            "The host may also update T3 Code and restart it when idle.",
         ):
             return
         run("sudo", "systemctl", "start", "t3os-deploy.service")
@@ -333,6 +334,8 @@ def deployments(ui):
         "t3os-deploy.service",
         "-u",
         "t3os-deploy-verify.service",
+        "-u",
+        "t3os-update.service",
     )
     review()
 
@@ -457,7 +460,7 @@ def fleet(ui):
             ("Update", "Preview a distribution update and open a PR"),
             ("Deploy", "Stage a reviewed generation for this host"),
             ("Signing", "Set up, test or authorize SSH deployments"),
-            ("Check now", "Ask one host or the fleet to check for approved updates"),
+            ("Check now", "Check one host or the fleet for approved OS and T3 Code updates"),
         ],
     )
     if action == "Create":

@@ -195,6 +195,12 @@ Nix provides the commands and Linux compatibility libraries. The upstream
 installs the actual T3 Code CLI under the current user's home. The appliance
 starts it on `127.0.0.1:3773` when online. An offline install still boots.
 
+In `automatic` and `next-boot` deployment modes, scheduled fleet checks
+and **Fleet → Check now** also update T3 Code by default. The server
+only switches versions when idle. Connected clients and work still
+running after disconnect block the restart. [Configure updates or opt
+out](docs/updates.md#automatic-t3-code-updates).
+
 ```sh
 # On a portable profile, opt in as your regular user.
 t3os install-t3

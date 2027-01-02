@@ -60,7 +60,13 @@ nix run .#test-iso -- --stream
   a paused timer stays paused, queues a signed kernel change without
   a sudo password and reboots into the staged system. It also checks
   that the agent, extra arguments and other administrator commands get
-  no passwordless access. It requires KVM on x86-64 Linux.
+  no passwordless access. A disposable [T3 launcher](../tests/t3_vm.py)
+  verifies the updater runs as the agent without reader access. It stages
+  an update during an active run, then an SSH check at the same fleet
+  revision exercises a real user service restart and loopback health check.
+  [Updater tests](../tests/test_updater.py) also simulate connected clients,
+  terminals, missing state, concurrent activity, pins and failed updates.
+  The VM requires KVM on x86-64 Linux.
   The same VM runs the real Nix collector on its own disk. It checks
   that the newest eight system generations and the separate user profile
   survive. After reboot, the test advances the guest clock to verify that

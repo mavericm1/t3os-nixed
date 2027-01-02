@@ -130,6 +130,8 @@ let
     };
   };
   atlas = fleet.atlas.config;
+  withoutUpdate =
+    server: (fleet.atlas.extendModules { modules = [ { t3os.server = server; } ]; }).config;
   signed = builtins.fromJSON fleet.nova.config.environment.etc."t3os/deployment.json".text;
   bare = fleet.bare.config;
   sunshine = machine.systemd.services.t3os-sunshine.serviceConfig;
@@ -201,6 +203,31 @@ assert fleet.nova.config.environment.etc ? "t3os/check-now";
 assert atlas.systemd.services.t3os-deploy.serviceConfig.User == "root";
 assert atlas.systemd.services.t3os-deploy.restartIfChanged == false;
 assert atlas.systemd.timers.t3os-deploy.timerConfig.OnUnitInactiveSec == "15min";
+assert !atlas.systemd.user.services.t3os.restartIfChanged;
+assert lib.all
+  (
+    host:
+    lib.hasSuffix " start t3os-update.service" host.systemd.services.t3os-deploy.serviceConfig.ExecStartPost
+    && !(host.systemd.services.t3os-deploy-verify.serviceConfig ? ExecStartPost)
+    && host.systemd.services.t3os-update.serviceConfig.User == host.t3os.user
+    && host.systemd.services.t3os-update.serviceConfig.NoNewPrivileges
+    && host.systemd.services.t3os-update.environment.XDG_RUNTIME_DIR == "/run/user/1001"
+  )
+  [
+    atlas
+    fleet.nova.config
+  ];
+assert !(bare.systemd.services ? t3os-update);
+assert lib.all
+  (
+    host:
+    !(host.systemd.services ? t3os-update)
+    && !(host.systemd.services.t3os-deploy.serviceConfig ? ExecStartPost)
+  )
+  [
+    (withoutUpdate { enable = false; })
+    (withoutUpdate { autoUpdate = false; })
+  ];
 assert fleet.nova.config.systemd.timers ? t3os-deploy;
 assert signed.approval == "ssh" && signed.signingKeys == [ testSigner ] && signed.approvers == [ ];
 assert atlas.t3os.deployment.approval == "github" && atlas.t3os.deployment.signingKeys == [ ];

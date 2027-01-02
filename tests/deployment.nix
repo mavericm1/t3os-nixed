@@ -5,6 +5,10 @@ let
   python = pkgs.python3.withPackages (p: [ p.pexpect ]);
   source = import ../nix/source.nix pkgs.lib;
   driver = "${python}/bin/python3 -Esu ${./deployment_vm.py} ${source}/nix/deployment";
+  t3 = pkgs.writeScript "test-t3" ''
+    #!${pkgs.python3}/bin/python3
+    ${builtins.readFile ./t3_vm.py}
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "t3os-reviewed-deployment";
@@ -16,6 +20,13 @@ pkgs.testers.runNixOSTest {
     # Isolate the deployment module from the workstation's large tool profile.
     options.t3os = {
       adminUser = lib.mkOption { default = "mira"; };
+      user = lib.mkOption { default = "agent"; };
+      server = lib.mkOption {
+        default = {
+          enable = true;
+          autoUpdate = true;
+        };
+      };
       fleet = lib.mkOption {
         default = {
           repository = "test-owner/fleet";
@@ -61,7 +72,24 @@ pkgs.testers.runNixOSTest {
         isNormalUser = true;
         extraGroups = [ "wheel" ];
       };
-      users.users.agent.isNormalUser = true;
+      users.users.agent = {
+        isNormalUser = true;
+        uid = 1001;
+        linger = true;
+      };
+      environment.etc."t3os/server.json".text = builtins.toJSON {
+        user = "agent";
+        port = 3773;
+        version = null;
+        autoUpdate = true;
+      };
+      systemd.user.tmpfiles.users.agent.rules = [ "L+ %h/.local/bin/t3 - - - - ${t3}" ];
+      systemd.user.services.t3os = {
+        unitConfig.ConditionUser = "agent";
+        wantedBy = [ "default.target" ];
+        after = [ "systemd-tmpfiles-setup.service" ];
+        serviceConfig.ExecStart = "%h/.local/bin/t3 serve";
+      };
       users.users.other = {
         isNormalUser = true;
         extraGroups = [ "wheel" ];
@@ -171,6 +199,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("journalctl -u t3os-deploy | grep 'Waiting for an SSH approval'")
         machine.succeed(f"test $(readlink -e /run/current-system) = {original}")
         machine.succeed(f"test ! -e {state}/last-signed.json")
+        machine.succeed("grep -Fx 1.0.1 /home/agent/installed && grep -Fx 1.0.0 /home/agent/serving")
 
     with subtest("A real timer picks up a signed Git tag and activates a healthy trial"):
         machine.succeed(f"{driver} sign")
@@ -181,6 +210,19 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"test $(readlink -e /run/current-system) = {good}")
         machine.succeed(f"test $(readlink -e {profile}) = {good}")
         machine.succeed(f"grep -q active {state}/status.json && test ! -e {state}/pending.json")
+        machine.wait_until_succeeds("test $(systemctl is-active t3os-deploy) = inactive", timeout=30)
+        machine.succeed("grep -Fx 1.0.0 /home/agent/serving")
+
+    with subtest("An SSH check at the same revision applies the idle T3 Code update once"):
+        machine.succeed("runuser -u agent -- ${pkgs.python3}/bin/python3 -m sqlite3 /home/agent/.t3/userdata/statev2.sqlite 'DELETE FROM orchestration_v2_projection_runs'")
+        machine.succeed(f"{driver} trigger now")
+        machine.wait_until_succeeds("test $(systemctl is-active t3os-update) = activating", timeout=10)
+        machine.succeed("systemctl start t3os-deploy")
+        machine.wait_until_succeeds("journalctl -u t3os-update | grep '1.0.1 is responding'", timeout=60)
+        machine.succeed("grep -Fx 1.0.1 /home/agent/serving")
+        machine.succeed("test $(wc -l < /home/agent/starts) = 2")
+        machine.succeed("journalctl -u t3os-deploy | grep 'already processed'")
+        machine.succeed("test $(journalctl -u t3os-update | grep -c '1.0.1 is responding') = 1")
 
     with subtest("Unhealthy generation restores the previous live system"):
         candidate("bad")
@@ -199,6 +241,14 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(f"grep -q staged {state}/pending.json", timeout=60)
         machine.succeed("systemctl is-active t3os-deploy.timer")
         machine.succeed(f"test $(readlink -e /run/current-system) = {good}")
+        machine.succeed(f"test $(readlink -e {profile}) = {staged}")
+
+    with subtest("A T3 Code failure leaves the staged OS transaction intact"):
+        machine.wait_until_succeeds("test $(systemctl is-active t3os-deploy) = inactive", timeout=30)
+        machine.succeed("touch /home/agent/offline && systemctl start t3os-deploy")
+        machine.succeed("systemctl is-failed t3os-update")
+        machine.succeed("journalctl -u t3os-update | grep 'Simulated release server outage'")
+        machine.succeed(f"grep -q staged {state}/pending.json")
         machine.succeed(f"test $(readlink -e {profile}) = {staged}")
 
     with subtest("A kernel change waits for a reboot and passes the boot verifier"):

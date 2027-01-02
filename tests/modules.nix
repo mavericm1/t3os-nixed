@@ -211,6 +211,8 @@ assert lib.all
     && !(host.systemd.services.t3os-deploy-verify.serviceConfig ? ExecStartPost)
     && host.systemd.services.t3os-update.serviceConfig.User == host.t3os.user
     && host.systemd.services.t3os-update.serviceConfig.NoNewPrivileges
+    && !host.systemd.services.t3os-update.restartIfChanged
+    && !host.systemd.services.t3os-update.unitConfig.X-StopOnRemoval
     && host.systemd.services.t3os-update.environment.XDG_RUNTIME_DIR == "/run/user/1001"
   )
   [

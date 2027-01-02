@@ -65,7 +65,8 @@ nix run .#test-iso -- --stream
   an update during an active run, then an SSH check at the same fleet
   revision exercises a real user service restart and loopback health check.
   [Updater tests](../tests/test_updater.py) also simulate connected clients,
-  terminals, missing state, concurrent activity, pins and failed updates.
+  terminals, parked workers, handoffs, deleted and rolled-back history,
+  missing state, concurrent activity, pins and failed updates.
   The VM requires KVM on x86-64 Linux.
   The same VM runs the real Nix collector on its own disk. It checks
   that the newest eight system generations and the separate user profile

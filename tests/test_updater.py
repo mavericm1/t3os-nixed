@@ -129,7 +129,7 @@ class FleetUpdate(UpdaterFixture):
         self.enterContext(patch.object(update_t3, "POLICY", self.home / "policy"))
         self.enterContext(patch.object(update_t3, "PROC", self.home / "proc"))
         self.clock = self.enterContext(patch.object(update_t3, "time"))
-        self.clock.monotonic.side_effect = [0, 61]
+        self.clock.monotonic.side_effect = [0, 121]
         self.http = self.enterContext(
             patch.object(update_t3.http.client, "HTTPConnection")
         )
@@ -152,19 +152,12 @@ class FleetUpdate(UpdaterFixture):
         self.db = sqlite3.connect(self.data / "statev2.sqlite", isolation_level=None)
         self.addCleanup(self.db.close)
         self.db.execute("PRAGMA journal_mode = WAL")
-        for table in update_t3.SETTLED:
-            self.db.execute(f"CREATE TABLE {table} (status TEXT)")
+        self.db.executescript(Path(__file__).with_name("t3_activity.sql").read_text())
         self.db.execute(
-            "CREATE TABLE orchestration_v2_projection_turn_items (type, status)"
+            "INSERT INTO orchestration_v2_projection_provider_threads (thread_id, status) VALUES ('t', 'idle')"
         )
         self.db.execute(
-            "CREATE TABLE orchestration_v2_projection_provider_threads (status, payload_json)"
-        )
-        self.db.execute(
-            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('idle', '{}')"
-        )
-        self.db.execute(
-            "INSERT INTO orchestration_v2_projection_runs VALUES ('completed')"
+            "INSERT INTO orchestration_v2_projection_runs (status) VALUES ('completed')"
         )
 
         proc = update_t3.PROC / "321"
@@ -181,6 +174,7 @@ class FleetUpdate(UpdaterFixture):
 state=.t3/userdata/server-runtime.json
 case "$*" in
   "--user show t3os.service -p MainPID -p ActiveState")
+    if [[ -e stopped ]]; then echo ActiveState=inactive; echo MainPID=0; exit; fi
     echo "ActiveState=active"
     if [[ -e service ]]; then echo MainPID=654; else echo MainPID=321; fi
     ;;
@@ -222,7 +216,7 @@ esac
 
     def test_work_in_wal_without_browser_then_idle_even_offline(self):
         self.db.execute(
-            "INSERT INTO orchestration_v2_projection_runs VALUES ('running')"
+            "INSERT INTO orchestration_v2_projection_runs (status) VALUES ('running')"
         )
         self.check()
         self.no_restart()
@@ -285,11 +279,11 @@ esac
             ("workflow_runs", "running"),
         ]:
             with self.subTest(table=table, status=status):
-                self.db.execute(f"INSERT INTO {table} VALUES (?)", (status,))
+                self.db.execute(f"INSERT INTO {table} (status) VALUES (?)", (status,))
                 self.assertFalse(update_t3.idle(self.data, 321, 3773))
                 self.db.execute(f"DELETE FROM {table} WHERE status=?", (status,))
         self.db.execute(
-            "INSERT INTO orchestration_v2_projection_turn_items VALUES ('command_execution','running')"
+            "INSERT INTO orchestration_v2_projection_turn_items (type, status) VALUES ('command_execution','running')"
         )
         self.assertFalse(update_t3.idle(self.data, 321, 3773))
         self.db.execute("DELETE FROM orchestration_v2_projection_turn_items")
@@ -298,6 +292,91 @@ esac
             (json.dumps({"pendingBackgroundTasks": [{"taskId": "test"}]}),),
         )
         self.assertFalse(update_t3.idle(self.data, 321, 3773))
+
+    def test_deleted_thread_with_stale_background_tasks(self):
+        self.db.execute(
+            "UPDATE orchestration_v2_projection_provider_threads SET payload_json=?",
+            (json.dumps({"pendingBackgroundTasks": [{"taskId": "test"}]}),),
+        )
+        self.assertFalse(update_t3.idle(self.data, 321, 3773))
+        self.db.execute(
+            "INSERT INTO orchestration_v2_projection_threads (thread_id, deleted_at) VALUES ('t', '2026-01-01')"
+        )
+        self.assertTrue(update_t3.idle(self.data, 321, 3773))
+
+    def test_rolled_back_run_with_stale_node_and_turn_item(self):
+        self.db.executescript("""
+            INSERT INTO orchestration_v2_projection_threads (thread_id) VALUES ('t');
+            INSERT INTO orchestration_v2_projection_nodes VALUES ('t', 'r', 'running');
+            INSERT INTO orchestration_v2_projection_turn_items VALUES ('t','r','dynamic_tool','pending');
+        """)
+        self.assertFalse(update_t3.idle(self.data, 321, 3773))
+        self.db.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('r','t','completed')"
+        )
+        self.assertFalse(update_t3.idle(self.data, 321, 3773))
+        self.db.execute(
+            "UPDATE orchestration_v2_projection_runs SET status='rolled_back' WHERE run_id='r'"
+        )
+        self.assertTrue(update_t3.idle(self.data, 321, 3773))
+
+    def test_parked_worker_handoff_and_queued_settle_script(self):
+        self.db.execute(
+            "INSERT INTO orchestration_v2_projection_subagents VALUES ('t','idle',?)",
+            (json.dumps({"parked": True}),),
+        )
+        self.assertFalse(update_t3.idle(self.data, 321, 3773))
+        self.db.execute("DELETE FROM orchestration_v2_projection_subagents")
+        for state in ("pending", "departing", "unknown", "departed", "failed"):
+            with self.subTest(state=state):
+                self.db.execute(
+                    "INSERT OR REPLACE INTO orchestration_v2_projection_threads (thread_id,payload_json) VALUES ('t',?)",
+                    (json.dumps({"handoff": {"state": state}}),),
+                )
+                self.assertEqual(
+                    update_t3.idle(self.data, 321, 3773),
+                    state in ("departed", "failed"),
+                )
+        self.db.execute("INSERT INTO pending_settle_scripts VALUES ('t')")
+        self.assertFalse(update_t3.idle(self.data, 321, 3773))
+
+    def test_transient_fd_close_still_requires_listener_and_database(self):
+        readlink = os.readlink
+
+        def disappearing(fd):
+            if fd.name == "6":
+                raise FileNotFoundError
+            return readlink(fd)
+
+        files = update_t3.PROC / "321/fd"
+        (files / "6").symlink_to("socket:[456]")
+        with patch.object(update_t3.os, "readlink", side_effect=disappearing):
+            self.assertTrue(update_t3.idle(self.data, 321, 3773))
+            (files / "5").unlink()
+            with self.assertRaisesRegex(ValueError, "database"):
+                update_t3.idle(self.data, 321, 3773)
+
+    def test_stopped_service_without_runtime_file_is_skipped(self):
+        Path("stopped").touch()
+        self.state.unlink()
+        self.check()
+        self.assertFalse(Path("updates").exists())
+        self.no_restart()
+
+    def test_health_retries_transient_startup_errors(self):
+        self.clock.monotonic.side_effect = [0, 1, 12, 70]
+        with patch.object(
+            update_t3,
+            "running",
+            side_effect=[
+                KeyError("serverVersion"),
+                subprocess.TimeoutExpired("systemctl", 10),
+                None,
+                (654, "1.2.4"),
+            ],
+        ):
+            update_t3.healthy(self.data, 3773, 321, "1.2.4")
+        self.http.return_value.request.assert_called_once_with("GET", "/")
 
     def test_unknown_listener_or_missing_table_fails_closed(self):
         for rows in (

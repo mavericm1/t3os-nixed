@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 POLICY = Path("/etc/t3os/server.json")
@@ -17,24 +17,40 @@ PROC = Path("/proc")
 UNIT = "t3os.service"
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?")
 
+# T3's KeepAwake and ProjectionStore ignore stale work after deletion or
+# rollback. Require explicit evidence of either, even for orphaned records.
+LIVE_THREAD = """NOT EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_threads AS owner
+    WHERE owner.thread_id = item.thread_id AND owner.deleted_at IS NOT NULL
+)"""
+LIVE_RUN = f"""{LIVE_THREAD} AND NOT EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_runs AS run
+    WHERE run.run_id = item.run_id AND run.thread_id = item.thread_id
+      AND run.status = 'rolled_back'
+)"""
+
 # T3 Code 0.1.18, packages/contracts/src/orchestrationV2.ts and workflow.ts.
 # Allow only known settled states. This includes every project and child thread,
 # even when the last browser has gone away. New states must defer the restart.
 FINISHED = ("completed", "interrupted", "failed", "cancelled")
-SETTLED = {
-    "orchestration_v2_projection_runs": (*FINISHED, "rolled_back"),
-    "orchestration_v2_projection_nodes": (*FINISHED, "rolled_back", "idle"),
-    "orchestration_v2_projection_provider_sessions": ("ready", "stopped", "error"),
-    "orchestration_v2_projection_provider_turns": FINISHED,
-    "orchestration_v2_projection_runtime_requests": (
-        "resolved",
-        "expired",
-        "cancelled",
+SETTLED = (
+    ("orchestration_v2_projection_runs", (*FINISHED, "rolled_back"), LIVE_THREAD),
+    ("orchestration_v2_projection_nodes", (*FINISHED, "rolled_back", "idle"), LIVE_RUN),
+    ("orchestration_v2_projection_provider_turns", FINISHED, LIVE_THREAD),
+    (
+        "orchestration_v2_projection_runtime_requests",
+        ("resolved", "expired", "cancelled"),
+        LIVE_THREAD,
     ),
-    "orchestration_v2_projection_subagents": (*FINISHED, "idle"),
-    "orchestration_v2_effect_outbox": ("succeeded", "cancelled", "failed"),
-    "workflow_runs": ("completed", "stopped", "skipped", "cancelled"),
-}
+    # Shared sessions, queued effects and workflows can outlive their owner.
+    (
+        "orchestration_v2_projection_provider_sessions",
+        ("ready", "stopped", "error"),
+        "1",
+    ),
+    ("orchestration_v2_effect_outbox", ("succeeded", "cancelled", "failed"), "1"),
+    ("workflow_runs", ("completed", "stopped", "skipped", "cancelled"), "1"),
+)
 
 
 def work_idle(database):
@@ -44,28 +60,51 @@ def work_idle(database):
     ) as db:
         before = db.execute("PRAGMA data_version").fetchone()
         db.execute("BEGIN")
-        for table, states in SETTLED.items():
+        for table, states, scope in SETTLED:
             marks = ",".join("?" for _ in states)
             if db.execute(
-                f"SELECT 1 FROM {table} WHERE status IS NULL OR status NOT IN ({marks}) LIMIT 1",
+                f"""SELECT 1 FROM {table} AS item
+                    WHERE (status IS NULL OR status NOT IN ({marks}))
+                      AND {scope} LIMIT 1""",
                 states,
             ).fetchone():
                 return False
-        # A provider can keep background commands running after a turn ends.
+        if db.execute("SELECT 1 FROM pending_settle_scripts LIMIT 1").fetchone():
+            return False
         if db.execute(
-            """SELECT 1 FROM orchestration_v2_projection_turn_items
-               WHERE type IN ('command_execution', 'dynamic_tool', 'subagent')
-                 AND (status IS NULL OR status NOT IN ('idle','completed','interrupted','failed','cancelled'))
+            """SELECT 1 FROM orchestration_v2_projection_threads
+               WHERE deleted_at IS NULL AND (
+                   json_type(payload_json) IS NOT 'object'
+                   OR (json_type(payload_json,'$.handoff') IS NOT NULL
+                       AND coalesce(json_extract(payload_json,'$.handoff.state'),'')
+                           NOT IN ('departed','failed')))
                LIMIT 1"""
         ).fetchone():
             return False
+        # A native worker parked on swarm_wait still has status 'idle'.
         if db.execute(
-            """SELECT 1 FROM orchestration_v2_projection_provider_threads
-               WHERE status IS NULL OR status NOT IN ('idle','closed','archived','error','not_loaded')
-                  OR json_type(payload_json) IS NOT 'object'
-                  OR coalesce(json_type(payload_json,'$.pendingBackgroundTasks'), 'array') != 'array'
-                  OR json_array_length(payload_json,'$.pendingBackgroundTasks') > 0
-               LIMIT 1"""
+            f"""SELECT 1 FROM orchestration_v2_projection_subagents AS item
+                WHERE (status IS NULL OR status NOT IN ('idle','completed','interrupted','failed','cancelled')
+                       OR json_type(payload_json) IS NOT 'object'
+                       OR json_type(payload_json,'$.parked') IS NOT NULL)
+                  AND {LIVE_THREAD} LIMIT 1"""
+        ).fetchone():
+            return False
+        # A provider can keep background commands running after a turn ends.
+        if db.execute(
+            f"""SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+                WHERE type IN ('command_execution', 'dynamic_tool', 'subagent')
+                  AND (status IS NULL OR status NOT IN ('idle','completed','interrupted','failed','cancelled'))
+                  AND {LIVE_RUN} LIMIT 1"""
+        ).fetchone():
+            return False
+        if db.execute(
+            f"""SELECT 1 FROM orchestration_v2_projection_provider_threads AS item
+                WHERE (status IS NULL OR status NOT IN ('idle','closed','archived','error','not_loaded')
+                       OR json_type(payload_json) IS NOT 'object'
+                       OR coalesce(json_type(payload_json,'$.pendingBackgroundTasks'), 'array') != 'array'
+                       OR json_array_length(payload_json,'$.pendingBackgroundTasks') > 0)
+                  AND {LIVE_THREAD} LIMIT 1"""
         ).fetchone():
             return False
         db.commit()
@@ -77,7 +116,12 @@ def idle(data, pid, port):
     # "t3 auth session list" reads a process-local connection map. Check the
     # actual IPv4 listener used by serve --host 127.0.0.1, including tunnels.
     proc = PROC / str(pid)
-    files = {os.readlink(fd) for fd in (proc / "fd").iterdir()}
+    files = set()
+    for fd in (proc / "fd").iterdir():
+        # A short-lived descriptor can close between readdir and readlink.
+        # The listener and database must still be positively identified.
+        with suppress(FileNotFoundError):
+            files.add(os.readlink(fd))
     database = data / "statev2.sqlite"
     if str(database.resolve(strict=True)) not in files:
         raise ValueError("The server's open database could not be identified.")
@@ -128,7 +172,6 @@ def installed(launcher):
 
 
 def running(data, port):
-    state = json.loads((data / "server-runtime.json").read_text())
     properties = subprocess.check_output(
         ["systemctl", "--user", "show", UNIT, "-p", "MainPID", "-p", "ActiveState"],
         text=True,
@@ -136,6 +179,9 @@ def running(data, port):
     )
     unit = dict(line.split("=", 1) for line in properties.splitlines())
     pid = int(unit["MainPID"])
+    if unit["ActiveState"] == "inactive" and pid == 0:
+        return None
+    state = json.loads((data / "server-runtime.json").read_text())
     if (
         unit["ActiveState"] != "active"
         or pid <= 0
@@ -151,18 +197,24 @@ def running(data, port):
 
 
 def healthy(data, port, old_pid, target):
-    until = time.monotonic() + 60
+    until = time.monotonic() + 120
     while True:
         try:
-            pid, version = running(data, port)
-            if pid != old_pid and version == target:
+            server = running(data, port)
+            if server and server[0] != old_pid and server[1] == target:
                 with closing(
                     http.client.HTTPConnection("127.0.0.1", port, timeout=3)
                 ) as conn:
                     conn.request("GET", "/")
                     if conn.getresponse().status == 200:
                         return
-        except (OSError, ValueError, http.client.HTTPException):
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            subprocess.SubprocessError,
+            http.client.HTTPException,
+        ):
             pass  # Runtime state and the loopback UI can appear after systemd returns.
         if time.monotonic() >= until:
             raise RuntimeError(
@@ -180,7 +232,11 @@ def check(wrapper):
     port, pin = policy["port"], policy["version"]
     data = Path.home() / ".t3/userdata"
     launcher = Path.home() / ".local/bin/t3"
-    pid, current = running(data, port)
+    server = running(data, port)
+    if server is None:
+        print("T3 Code is stopped. Skipping update.")
+        return
+    pid, current = server
     target = installed(launcher)
     # Retry an already staged release without another network download. Leave
     # first install and recovery of a stopped service to its normal startup.

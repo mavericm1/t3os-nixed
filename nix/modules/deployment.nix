@@ -154,6 +154,10 @@ in
         assertion = !enabled || !config.system.autoUpgrade.enable;
         message = "Choose a single automatic upgrade service for this machine.";
       }
+      {
+        assertion = !updateT3 || (agent.uid != null && agent.uid != 0);
+        message = "Automatic T3 Code updates require a fixed non-root UID for the managed user.";
+      }
     ];
     environment.etc."t3os/deployment.json".text = builtins.toJSON policy;
     environment.etc."t3os/check-now" = lib.mkIf allowCheck { source = checkNow; };
@@ -198,6 +202,9 @@ in
     );
     systemd.services.t3os-update = lib.mkIf updateT3 {
       description = "Update the managed T3 Code installation and restart when idle";
+      # A concurrent activation must not interrupt the installer or start it again.
+      restartIfChanged = false;
+      unitConfig.X-StopOnRemoval = false;
       path = [ config.systemd.package ];
       environment = {
         HOME = agent.home;

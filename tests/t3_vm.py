@@ -32,23 +32,7 @@ else:
     data = home / ".t3/userdata"
     data.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(data / "statev2.sqlite")
-    for name in (
-        "runs",
-        "nodes",
-        "provider_sessions",
-        "provider_turns",
-        "runtime_requests",
-        "subagents",
-        "provider_threads",
-    ):
-        db.execute(
-            f"CREATE TABLE IF NOT EXISTS orchestration_v2_projection_{name} (status, payload_json)"
-        )
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS orchestration_v2_projection_turn_items (type, status)"
-    )
-    db.execute("CREATE TABLE IF NOT EXISTS orchestration_v2_effect_outbox (status)")
-    db.execute("CREATE TABLE IF NOT EXISTS workflow_runs (status)")
+    db.executescript(Path(os.environ["T3_TEST_SCHEMA"]).read_text())
     if not (home / "starts").exists():
         db.execute(
             "INSERT INTO orchestration_v2_projection_runs (status) VALUES ('running')"

@@ -91,23 +91,33 @@ seconds apart. **Any of the following defers the restart.**
 * A live or connecting client on the managed loopback port, including
   an idle browser tab with an open socket, or an open T3 terminal.
 * Queued, starting, running or waiting work in any project, including
-  agent turns, input and approval requests, subagents, provider background
-  tasks and unfinished workflows. Disconnecting a browser leaves these active.
+  agent turns, input and approval requests, parked workers, provider
+  background tasks, unfinished workflows, thread handoffs and queued
+  settle scripts. Disconnecting a browser leaves these active.
 * Missing or inconsistent server, process, socket or work data. An
   unsupported T3 Code database schema can require a manual restart.
 
-The check matches [runtime metadata](https://github.com/pingdotgg/t3code/blob/05565107229ae43017a12f14cdb3efe22280bfb9/apps/server/src/serverRuntimeState.ts)
+T3 Code tracks [connected clients](https://github.com/pingdotgg/t3code/blob/05565107229ae43017a12f14cdb3efe22280bfb9/apps/server/src/auth/SessionStore.ts#L571)
+in the server process. A separate `t3 auth session list` command cannot
+confirm the server is idle. The check matches [runtime metadata](https://github.com/pingdotgg/t3code/blob/05565107229ae43017a12f14cdb3efe22280bfb9/apps/server/src/serverRuntimeState.ts)
 to the user service's PID and port. It checks Linux sockets and reads the
 live [T3 orchestration state](https://github.com/pingdotgg/t3code/blob/05565107229ae43017a12f14cdb3efe22280bfb9/apps/server/src/orchestration-v2/ProjectionStore.ts)
 from `~/.t3/userdata/statev2.sqlite` in read-only mode. Saved logins and
-completed history alone do not indicate activity. New work can still
-arrive in the short gap between the last check and systemd stopping the server.
+completed history alone do not indicate activity. The check ignores stale
+thread records after deletion and unfinished nodes and tool calls from
+explicitly rolled-back runs. It still checks shared provider sessions,
+queued effects and workflows independently.
+
+The check cannot see work held solely in server memory. New work can also
+arrive between the last check and systemd stopping the server. For hosts
+that require an operator-controlled maintenance window, disable automatic
+T3 Code updates.
 
 Later checks compare the serving version with the launcher again, even
 after a manual CLI update. They can apply an already installed version
 without contacting the release server. The check leaves a stopped service
-alone. After a restart it verifies a new active process, the expected
-version and an HTTP 200 from the configured loopback UI. Application
+alone. After a restart it allows up to two minutes to verify a new active
+process, the expected version and HTTP 200 from the loopback UI. Application
 errors appear in `journalctl -u t3os-update.service` and do not roll back
 an approved OS deployment.
 

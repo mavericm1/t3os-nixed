@@ -88,6 +88,7 @@ pkgs.testers.runNixOSTest {
         unitConfig.ConditionUser = "agent";
         wantedBy = [ "default.target" ];
         after = [ "systemd-tmpfiles-setup.service" ];
+        environment.T3_TEST_SCHEMA = "${./t3_activity.sql}";
         serviceConfig.ExecStart = "%h/.local/bin/t3 serve";
       };
       users.users.other = {

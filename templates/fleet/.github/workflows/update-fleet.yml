@@ -24,7 +24,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - name: Refresh lock and compare locked host configurations
+      - name: Refresh inputs and guide, then compare host configurations
         id: refresh
         run: python3 -Es .github/update_fleet.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -53,7 +53,7 @@ jobs:
           artifact-ids: ${{ needs.refresh.outputs.artifact }}
           path: ${{ runner.temp }}/proposal
           digest-mismatch: error
-      - name: Propose only the verified lockfile
+      - name: Propose only the verified lockfile and managed guide
         env:
           GH_TOKEN: ${{ secrets.FLAKE_UPDATE_TOKEN || github.token }}
           BASE: ${{ github.event.repository.default_branch }}
@@ -73,12 +73,19 @@ jobs:
             exit 0
           fi
           cp "$RUNNER_TEMP/proposal/flake.lock" flake.lock
+          files=(flake.lock)
+          title="Refresh fleet flake inputs"
+          if [[ -f "$RUNNER_TEMP/proposal/README.md" ]]; then
+            cp "$RUNNER_TEMP/proposal/README.md" README.md
+            files+=(README.md)
+            title="Refresh fleet inputs and operator guide"
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Refresh fleet flake inputs" -- flake.lock
+          git commit -m "$title" -- "${files[@]}"
           git push origin "HEAD:refs/heads/$BRANCH"
           if ! gh pr create --base "$BASE" --head "$BRANCH" \
-            --title "Refresh fleet flake inputs" --body-file "$RUNNER_TEMP/proposal/update-report.md"; then
+            --title "$title" --body-file "$RUNNER_TEMP/proposal/update-report.md"; then
             # A lost response can mean the PR exists. Keep its branch if uncertain.
             if prs=$(gh pr list --head "$BRANCH" --state all --json number --jq 'length') && [[ "$prs" == 0 ]]; then
               git push --force-with-lease="refs/heads/$BRANCH:$(git rev-parse HEAD)" origin ":refs/heads/$BRANCH"

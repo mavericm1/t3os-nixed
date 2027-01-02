@@ -4,6 +4,12 @@ Each directory under `hosts/` is a machine. Operators own `common.nix`, host
 records, roles, scripts, instruction files, secrets, CI and the distribution
 source. Treat the lockfile as a reviewed change to code that runs on every host.
 
+Keep local operator notes above or below the marked guide. **Update fleet
+inputs** refreshes the text between the HTML comments from the pinned
+T3OS template. Edits inside that section will be replaced in a review PR.
+
+<!-- BEGIN T3OS FLEET GUIDE -->
+
 ## Operator quick reference
 
 Run from the fleet root. Replace `OWNER/REPO` with the fleet repository
@@ -108,6 +114,8 @@ through `t3os-fleet update` on machines configured with a GitHub input.
 workflow** for an extra check. For a GitHub-backed distribution it refreshes
 the fleet lock, including T3OS Nixed, nixpkgs and sops-nix, within the
 configured refs. Local snapshots still use the operator procedure above.
+The same PR updates the managed section of this README when it changes.
+The workflow can also propose just a guide update if the lock is current.
 
 Enable **Allow GitHub Actions to create and approve pull requests** in the
 repository's Actions settings for the built-in token. On the PR, review
@@ -128,3 +136,5 @@ host settings and system package changes. Check the build summaries for
 transitive package changes. A pending `t3os/refresh-lock-*` PR blocks a
 second proposal until merged or closed. After merging, follow the operator
 quick reference above. GitHub reviewer deployments may start automatically.
+
+<!-- END T3OS FLEET GUIDE -->

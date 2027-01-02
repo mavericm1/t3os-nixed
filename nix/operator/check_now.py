@@ -99,7 +99,8 @@ def offer(signer, hosts, *, override=None, preview=False, ask_sudo_password=Fals
         print("Preview only. No SSH connections opened.")
         return
     sudo = "Expect sudo prompts." if ask_sudo_password else "No sudo prompts."
-    print(f"{sudo} Automatic mode may activate a live update.")
+    print(f"{sudo} Automatic mode may activate a live OS update.")
+    print("Even in next-boot mode, hosts may update T3 Code and restart it when idle.")
     answer = input("Check now over SSH? [y/N] ")
     if answer.strip().lower() not in ("y", "yes"):
         print("No SSH checks requested. Hosts keep their normal schedules.")

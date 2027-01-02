@@ -71,6 +71,9 @@ Once hosts activate the updated deployment module, one confirmation
 covers the selected hosts without per-host sudo passwords.
 For a later [deployment check](https://github.com/mavericm1/t3os-nixed/blob/main/docs/deployment.md#check-now-from-a-workstation),
 run `t3os-fleet check-now atlas` or `t3os-fleet check-now --all`.
+In either polling mode, scheduled and immediate checks also
+[update T3 Code](https://github.com/mavericm1/t3os-nixed/blob/main/docs/updates.md#automatic-t3-code-updates)
+and restart it only when idle. Set `t3os.server.autoUpdate = false;` to opt out.
 
 ## Agent instructions
 

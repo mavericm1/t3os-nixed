@@ -1,4 +1,4 @@
-"""Prepare a lockfile-only proposal on the read-only fleet runner."""
+"""Prepare a pinned input and README proposal on the read-only fleet runner."""
 
 import json
 import os
@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from agent_policy import synced_readme
 from fleet_review import FLAGS, inventory, output, plan, report
 
 ROLLOUT = """
@@ -104,8 +105,15 @@ def refresh(lock, before):
     nested = [path for path in current if path.startswith("t3os/")]
     if nested:
         run("nix", "flake", "update", *nested)
-    if not output("git", "diff", "--name-only", "--", "flake.lock"):
-        report("Fleet inputs are current.")
+    readme = Path("README.md")
+    if readme.is_symlink():
+        raise ValueError("Expected a regular fleet README.md.")
+    local = readme.read_bytes() if readme.exists() else b""
+    updated = synced_readme(local)
+    if updated != local:
+        readme.write_bytes(updated)
+    if not output("git", "diff", "--name-only", "--", "flake.lock", "README.md"):
+        report("Fleet inputs and guide are current.")
         return
 
     run("nix", "flake", "check", "--no-build", "--all-systems", *FLAGS)
@@ -113,11 +121,21 @@ def refresh(lock, before):
     run("git", "worktree", "add", "--detach", str(baseline), "HEAD")
     _, impact = plan(inventory(baseline), inventory("."))
     after = inputs(json.loads(lock.read_text()))
-    body = f"## Updated fleet inputs\n\n{changes(before, after)}\n\n{ROLLOUT}\n{impact}"
+    summary = (
+        changes(before, after) if before != after else "Input revisions are unchanged."
+    )
+    if updated != local:
+        summary = (
+            "Refreshed the managed README guide from the pinned T3OS input.\n\n"
+            + summary
+        )
+    body = f"## Updated fleet inputs\n\n{summary}\n\n{ROLLOUT}\n{impact}"
     report(body)
     proposal = Path(os.environ["RUNNER_TEMP"]) / "proposal"
     proposal.mkdir()
     shutil.copyfile(lock, proposal / "flake.lock")
+    if updated != local:
+        shutil.copyfile(readme, proposal / "README.md")
     (proposal / "update-report.md").write_text(pr_body(body) + "\n")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as outputs:
         print("changed=true", file=outputs)

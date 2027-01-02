@@ -26,8 +26,8 @@ import proposals
 import secret_files
 import signing
 import signing_setup
-import updates
 import update_fleet
+import updates
 
 REAL_NIX = os.getenv("T3OS_TEST_NIX") == "1"
 REPO = "test-owner/fleet"
@@ -515,8 +515,6 @@ class Fleet(unittest.TestCase):
     @unittest.skipUnless(REAL_NIX, "requires Nix")
     def test_scheduled_local_upstream(self):
         # Stand in for GitHub with local upstreams to run the complete refresh offline.
-        runner = self.root.parent / "runner"
-        runner.mkdir()
         upstream = self.root.parent / "upstream"
         packages = self.root.parent / "packages"
         for repo, inputs in [
@@ -535,28 +533,116 @@ class Fleet(unittest.TestCase):
             + '"; outputs = _: { nixosConfigurations = {}; }; }'
         )
         run("nix", "flake", "lock")
+        begin = b"<!-- BEGIN T3OS FLEET GUIDE -->"
+        end = b"<!-- END T3OS FLEET GUIDE -->"
+        local = (
+            b"# My fleet\r\n\r\n" + begin + b"\nOld guide\n" + end + b"\nAtlas notes\n"
+        )
+        Path("README.md").write_bytes(local)
         commit("Pin local upstream")
+        with chdir(upstream):
+            guide = Path("templates/fleet/README.md")
+            guide.parent.mkdir(parents=True)
+            guide.write_bytes(
+                b"Template title\n" + begin + b"\nNew guide\n" + end + b"\n"
+            )
+            upstream_rev = commit("Publish updated guide")
         with chdir(packages):
             Path("revision").write_text("new")
             latest = commit("Update packages")
         lock = Path("flake.lock")
-        with patch.dict(
-            os.environ,
-            {
-                "RUNNER_TEMP": str(runner),
-                "GITHUB_STEP_SUMMARY": str(runner / "summary"),
-                "GITHUB_OUTPUT": str(runner / "outputs"),
-            },
-        ):
-            update_fleet.refresh(
-                lock, update_fleet.inputs(json.loads(lock.read_text()))
-            )
-        proposal = json.loads((runner / "proposal/flake.lock").read_text())
+
+        def refresh(name):
+            runner = self.root.parent / name
+            runner.mkdir()
+            with patch.dict(
+                os.environ,
+                {
+                    "RUNNER_TEMP": str(runner),
+                    "GITHUB_STEP_SUMMARY": str(runner / "summary"),
+                    "GITHUB_OUTPUT": str(runner / "outputs"),
+                },
+            ):
+                update_fleet.refresh(
+                    lock, update_fleet.inputs(json.loads(lock.read_text()))
+                )
+            return runner / "proposal"
+
+        combined = refresh("combined")
+        proposal = json.loads((combined / "flake.lock").read_text())
         self.assertEqual(update_fleet.inputs(proposal)["t3os/nixpkgs"]["rev"], latest)
+        self.assertEqual(update_fleet.inputs(proposal)["t3os"]["rev"], upstream_rev)
+        expected = local.replace(b"Old guide", b"New guide")
+        self.assertEqual((combined / "README.md").read_bytes(), expected)
         self.assertIn(
             "No host system outputs changed",
-            (runner / "proposal/update-report.md").read_text(),
+            (combined / "update-report.md").read_text(),
         )
+
+        Path("README.md").write_bytes(local)
+        commit("Adopt only the new lock")
+        catchup = refresh("catchup")
+        self.assertEqual((catchup / "README.md").read_bytes(), expected)
+        self.assertEqual(output("git", "diff", "--name-only"), "README.md")
+        commit("Adopt the updated guide")
+        self.assertFalse(refresh("current").exists())
+
+    def test_readme_sync_requires_an_unambiguous_guide(self):
+        readme = Path("README.md").read_bytes()
+        begin = b"<!-- BEGIN T3OS FLEET GUIDE -->"
+        end = b"<!-- END T3OS FLEET GUIDE -->"
+        self.assertIn(begin, readme)
+        self.assertIn(end, readme)
+        with patch.object(agent_policy, "pinned_readme", return_value=readme) as pinned:
+            self.assertEqual(agent_policy.synced_readme(b"Local only"), b"Local only")
+            pinned.assert_not_called()
+            self.assertEqual(agent_policy.synced_readme(readme), readme)
+            for bad in (begin, end, readme + begin, end + begin, begin + b"\n" + end):
+                with self.assertRaisesRegex(ValueError, "README.md"):
+                    agent_policy.synced_readme(bad)
+                pinned.return_value = bad
+                with self.assertRaisesRegex(ValueError, "README.md"):
+                    agent_policy.synced_readme(readme)
+            pinned.return_value = b"Earlier OS template"
+            self.assertEqual(agent_policy.synced_readme(readme), readme)
+
+    def test_scheduled_readme_policy(self):
+        source = {"type": "github", "owner": "example", "repo": "os"}
+        lock = {
+            "root": "root",
+            "nodes": {
+                "root": {"inputs": {"t3os": "os"}},
+                "os": {"original": source, "locked": source | {"rev": "a" * 40}},
+            },
+        }
+        Path("flake.lock").write_text(json.dumps(lock))
+        path = Path("README.md")
+        local = b"Local\n<!-- BEGIN T3OS FLEET GUIDE -->\nOld\n<!-- END T3OS FLEET GUIDE -->\n"
+        new = local.replace(b"Old", b"New")
+        path.write_bytes(local)
+        base = commit("Enable the managed guide")
+        path.write_bytes(new)
+        head = commit("Catch up to the pinned guide")
+        scheduled = "t3os/refresh-lock-123-1"
+        with patch.object(agent_policy, "pinned_readme", return_value=new):
+            agent_policy.check_request(base, head, scheduled, "updater", [])
+            for branch, agents in [
+                (scheduled, ["updater"]),
+                ("t3os/refresh-lock-test", []),
+            ]:
+                with self.assertRaisesRegex(ValueError, "Protected fleet file"):
+                    agent_policy.check_request(base, head, branch, "updater", agents)
+            for bad in (new.replace(b"Local", b"Lost"), new.replace(b"New", b"Other")):
+                path.write_bytes(bad)
+                run("git", "commit", "--amend", "--no-edit", "-q", "--", "README.md")
+                with self.assertRaisesRegex(ValueError, "README.md"):
+                    agent_policy.check_request(
+                        base,
+                        output("git", "rev-parse", "HEAD"),
+                        scheduled,
+                        "updater",
+                        [],
+                    )
 
     def test_scheduled_lock_update(self):
         source = {"type": "github", "owner": "example", "repo": "os", "rev": "a" * 40}
@@ -591,6 +677,13 @@ class Fleet(unittest.TestCase):
             )
         )
         execute = self.enterContext(patch.object(update_fleet, "run"))
+        self.enterContext(
+            patch.object(
+                agent_policy,
+                "pinned_readme",
+                return_value=Path("README.md").read_bytes(),
+            )
+        )
         update_fleet.main()
         self.assertEqual(
             execute.call_args_list,

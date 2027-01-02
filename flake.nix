@@ -114,7 +114,7 @@
           workflows =
             pkgs.runCommand "t3os-workflow-tests"
               {
-                nativeBuildInputs = testTools pkgs;
+                nativeBuildInputs = testTools pkgs ++ [ pkgs.libisoburn ];
               }
               ''
                 python3 -B -m unittest discover -v -s ${import ./nix/source.nix pkgs.lib}/tests

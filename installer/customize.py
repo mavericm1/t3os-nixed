@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import github_access
@@ -17,6 +18,7 @@ from ui import UI, Cancelled
 SOURCE = Path(__file__).resolve().parents[1]
 ISO = "t3os-nixed-x86_64-linux.iso"
 PERSONAL = "t3os-nixed-private.iso"
+XORRISO = ["xorriso", "-no_rc", "-abort_on", "FAILURE", "-report_about", "WARNING"]
 
 
 def build(link):
@@ -41,9 +43,7 @@ def extract_profile(iso, destination):
     # Check the base ISO itself before asking for a USB passphrase.
     result = subprocess.run(
         [
-            "xorriso",
-            "-abort_on",
-            "FAILURE",
+            *XORRISO,
             "-osirrox",
             "on",
             "-indev",
@@ -78,6 +78,46 @@ def reuse_profile(raw, destination):
     if data == profile.DEFAULT:
         raise ValueError("Choose a private ISO with install settings to keep.")
     profile.save(data, destination)
+
+
+def remaster(base, payload, destination):
+    return [
+        *XORRISO,
+        "-indev",
+        base,
+        "-outdev",
+        destination,
+        "-overwrite",
+        "on",
+        "-map",
+        payload,
+        "/" + profile.PROFILE,
+        "-boot_image",
+        "any",
+        "replay",
+    ]
+
+
+@contextmanager
+def usb_stream(base, payload, *, release=None):
+    if payload is None:
+        with base.open("rb") as image:
+            yield image
+        return
+    # No private ISO on disk. Keep the streamed length exactly equal to the
+    # volume size in its header so the writer can check capacity and EOF.
+    command = [
+        *remaster(base, payload, "stdio:/dev/fd/1"),
+        *(["-volset_id", f"T3OS Nixed {release}"] if release else []),
+        "-padding",
+        "0",
+        "-end",
+    ]
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+        yield process.stdout
+        process.stdout.close()
+        if process.wait():
+            raise subprocess.CalledProcessError(process.returncode, command)
 
 
 def personalize(data, output, iso=None, *, profile_from=None):
@@ -123,26 +163,7 @@ def personalize(data, output, iso=None, *, profile_from=None):
         else:
             profile.save(data, payload)
         subprocess.run(
-            [
-                "xorriso",
-                "-abort_on",
-                "FAILURE",
-                "-indev",
-                base,
-                "-outdev",
-                result,
-                "-overwrite",
-                "on",
-                "-map",
-                payload,
-                "/" + profile.PROFILE,
-                "-boot_image",
-                "any",
-                "replay",
-                "-commit",
-                "-end",
-            ],
-            check=True,
+            [*remaster(base, payload, result), "-commit", "-end"], check=True
         )
         result.chmod(0o600)
         with result.open("rb") as image:

@@ -126,6 +126,12 @@ jobs:
           cat > notes.md <<EOF
           ## T3OS Nixed live USB
 
+          On Linux, run **nix run github:$GH_REPO/$VERSION#manage** as your
+          regular user. Choose **ISO → Write USB** to personalize a bootable
+          stick or **ISO → Update USB** to keep its existing install profile
+          and encrypted credentials. Choose **Tag** and enter **$VERSION** for
+          this release. **Rewriting the stick erases all other data on it.**
+
           Boot the assembled ISO on an x86-64 UEFI machine. For a guided installation,
           run **sudo t3os-install** on the live console. Choose a writable, unmounted
           disk of at least 60 GB. **Confirmation erases the entire selected disk,

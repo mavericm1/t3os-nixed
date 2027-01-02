@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "installer"))
+import disks
 import install
 import manage
 
@@ -290,6 +291,76 @@ class Installer(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertIsNotNone(install.ineligible(disk(**change)))
 
+    def test_usb_writer_only_accepts_idle_removable_usb_disks(self):
+        stick = disk(path="/dev/sdb", tran="usb", rm=True, size=8_000_000_000)
+        self.assertIsNone(disks.ineligible(stick, usb=True))
+        self.assertIsNotNone(install.ineligible(stick))  # Too small to install onto.
+        for change in (
+            {"path": "/dev/sdb1"},
+            {"type": "part"},
+            {"tran": "sata", "hotplug": True},
+            {"tran": None},
+            {"rm": False},
+            {"ro": True},
+            {"disk-seq": None},
+            {"size": 0},
+            {"mountpoints": ["/"]},
+            {"children": [{"type": "part", "mountpoints": ["/media/usb"]}]},
+            {"children": [{"type": "part", "mountpoints": ["[SWAP]"]}]},
+            {"children": [{"type": "part", "children": [{"type": "crypt"}]}]},
+        ):
+            with self.subTest(change=change):
+                self.assertIsNotNone(disks.ineligible(stick | change, usb=True))
+
+    def test_usb_erase_requires_an_exact_phrase_and_an_unchanged_drive(self):
+        stick = disk(path="/dev/sdb", tran="usb", rm=True, size=8_000_000_000)
+        ui = Mock()
+        with (
+            patch.object(disks, "devices") as inventory,
+            patch.object(disks, "check_idle"),
+        ):
+            inventory.return_value = [stick]
+            for answer in ("", "yes", "ERASE /dev/sda", "ERASE /dev/sdb "):
+                ui.ask.return_value = answer
+                with self.assertRaisesRegex(ValueError, "untouched"):
+                    disks.confirm_usb(ui, stick)
+                self.assertIn("TEST002", ui.ask.call_args.args[1])
+            ui.ask.return_value = "ERASE /dev/sdb"
+            for changed in (
+                [],
+                [stick | {"disk-seq": 9}],
+                [stick | {"mountpoints": ["/media/usb"]}],
+                [stick | {"children": [{"type": "part", "mountpoints": []}]}],
+            ):
+                inventory.return_value = changed
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    disks.confirm_usb(ui, stick)
+            inventory.return_value = [stick]
+            disks.confirm_usb(ui, stick)
+            disks.confirm_usb(ui, stick, source="Base\n\x1b[2Jimage.iso")
+            self.assertNotIn("\x1b", ui.ask.call_args.args[1])
+            self.assertNotIn("Base\n", ui.ask.call_args.args[1])
+
+    def test_usb_picker_has_no_default_or_unsafe_fallback(self):
+        stick = disk(path="/dev/sdb", tran="usb", rm=True, size=8_000_000_000)
+        mounted = stick | {"path": "/dev/sdc", "mountpoints": ["/media/usb"]}
+        ui = Mock(graphical=False)
+        ui.choose.return_value = "/dev/sdb"
+        with (
+            patch.object(disks, "devices") as inventory,
+            patch.object(disks, "check_idle"),
+        ):
+            inventory.return_value = [disk(), mounted]
+            with self.assertRaisesRegex(ValueError, "mounted"):
+                disks.select_usb(ui)
+            ui.choose.assert_not_called()
+            inventory.return_value.append(stick)
+            self.assertEqual(disks.select_usb(ui), stick)
+            options = ui.choose.call_args.args[2]
+            self.assertEqual([key for key, _ in options], ["/dev/sdb"])
+            self.assertIn("/dev/sdb", options[0][1])  # Console only prints labels.
+            self.assertIn("TEST002", options[0][1])
+
     def test_proxmox_scsi_without_transport_can_be_selected(self):
         # Captured from QEMU virtio-scsi with a scsi-hd target.
         target = disk(
@@ -329,7 +400,7 @@ class Installer(unittest.TestCase):
             target = disk(children=[{"type": "part", "maj:min": "259:1"}])
             for device in ("259:0", "259:1"):
                 (base / device / "holders").mkdir(parents=True)
-            with patch.object(install, "SYS_BLOCK", base):
+            with patch.object(disks, "SYS_BLOCK", base):
                 install.check_idle(target)
                 for device in ("259:0", "259:1"):
                     holder = base / device / "holders/in-use"
